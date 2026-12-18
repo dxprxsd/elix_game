@@ -1,0 +1,11 @@
+name = "elix-bot"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+# Адрес твоей игры на GitHub Pages (без слеша в конце)
+WEBAPP_URL = "https://YOUR_NAME.github.io/elix"
+
+# Секреты добавляются командами (в файл их не писать!):
+#   npx wrangler secret put BOT_TOKEN
+#   npx wrangler secret put WEBHOOK_SECRET
