@@ -406,6 +406,16 @@
     return `<img src="assets/visitors/${v.id}.png" alt="" onerror="this.outerHTML='${v.emoji}'">`;
   }
 
+  // Иконки зелий и растений: если PNG по ID найден — показываем его,
+  // если файла нет или он не загрузился — автоматически возвращаем эмодзи.
+  function assetImg(folder, item, size = 36) {
+    return `<img class="asset-icon" src="assets/${folder}/${item.id}.png" alt=""
+      style="width:${size}px;height:${size}px;object-fit:contain;vertical-align:middle;display:inline-block"
+      onerror="this.outerHTML='${item.emoji}'">`;
+  }
+  const potionImg = (p, size = 36) => assetImg('potions', p, size);
+  const plantImg = (p, size = 36) => assetImg('plants', p, size);
+
   function hutHtml() {
     const part = hourPart();
     const cur = ui.cur && ui.cur.until > now() ? ui.cur : null;
@@ -413,9 +423,9 @@
       const p = POT[o.potion];
       const have = (S.potions[o.potion] || 0) > 0;
       return `<div class="paper ${have ? 'ready' : ''}" data-act="orders">
-        <span class="pe">${p.emoji}</span>${esc(p.name)}<span class="pr">🪙 ${o.reward}</span></div>`;
+        <span class="pe">${potionImg(p, 30)}</span>${esc(p.name)}<span class="pr">🪙 ${o.reward}</span></div>`;
     }).join('');
-    const shelf = Object.entries(S.potions).map(([id, n]) => `<span title="${esc(POT[id].name)}">${POT[id].emoji}<small style="font-size:11px">×${n}</small></span>`).join('') || '<span style="opacity:.35;font-size:13px;align-self:center">полка пуста</span>';
+    const shelf = Object.entries(S.potions).map(([id, n]) => `<span title="${esc(POT[id].name)}">${potionImg(POT[id], 28)}<small style="font-size:11px">×${n}</small></span>`).join('') || '<span style="opacity:.35;font-size:13px;align-self:center">полка пуста</span>';
     const cnt = S.orders.length;
     return `
     <div class="hut">
@@ -439,9 +449,9 @@
     const cells = S.plots.map((pl, i) => {
       if (!pl) return `<button class="plot empty" data-act="plot" data-i="${i}"><span class="pi">＋</span><span class="pt">посадить</span></button>`;
       const p = P[pl.p], ready = pl.ready <= now();
-      if (ready) return `<button class="plot ready" data-act="plot" data-i="${i}"><span class="pi">${p.emoji}</span><span class="pt">Собрать!</span></button>`;
+      if (ready) return `<button class="plot ready" data-act="plot" data-i="${i}"><span class="pi">${plantImg(p, 38)}</span><span class="pt">Собрать!</span></button>`;
       const total = p.grow * 1000;
-      return `<button class="plot growing" data-act="plot" data-i="${i}"><span class="pi">${p.emoji}</span>
+      return `<button class="plot growing" data-act="plot" data-i="${i}"><span class="pi">${plantImg(p, 38)}</span>
         <div class="pbar"><i data-bar data-from="${pl.ready - total}" data-to="${pl.ready}"></i></div>
         <span class="pt" data-t="${pl.ready}">${fmt(pl.ready - now())}</span></button>`;
     }).join('');
@@ -456,14 +466,14 @@
     const c = cauldron();
     const tabs = S.cauldrons.length > 1 ? `<div class="tabs">${S.cauldrons.map((_, i) =>
       `<button class="btn small ${i === ui.cauldron ? 'gold' : ''}" data-act="cauldronTab" data-i="${i}">Котёл ${i + 1}</button>`).join('')}</div>` : '';
-    const stock = Object.entries(S.potions).map(([id, n]) => `${POT[id].emoji} ${esc(POT[id].name)} ×${n}`).join(' · ');
+    const stock = Object.entries(S.potions).map(([id, n]) => `${potionImg(POT[id], 26)} ${esc(POT[id].name)} ×${n}`).join(' · ');
 
     let body = '';
     if (c.brewing) {
       const p = POT[c.brewing.potion], total = brewTime(p.brew);
       const done = c.brewing.ready <= now();
       body = `
-        <div class="status ok">${p.emoji} Варится: <b>${esc(p.name)}</b></div>
+        <div class="status ok">${potionImg(p, 30)} Варится: <b>${esc(p.name)}</b></div>
         ${done ? '' : `<div class="pbar" style="margin:0 auto 6px;width:70%"><i data-bar data-from="${c.brewing.ready - total}" data-to="${c.brewing.ready}"></i></div>
         <div class="status" data-t="${c.brewing.ready}">${fmt(c.brewing.ready - now())}</div>`}
         <button class="btn gold wide ${done ? '' : 'off'}" data-act="collect">${done ? '🧪 Забрать зелье' : '⏳ Варится…'}</button>`;
@@ -471,22 +481,22 @@
       const total = vatCount(c);
       const slots = Array.from({ length: VAT_MAX }, (_, i) => {
         const flat = Object.entries(c.vat).flatMap(([id, n]) => Array(n).fill(id));
-        return flat[i] ? `<div class="slot full">${P[flat[i]].emoji}</div>` : '<div class="slot"></div>';
+        return flat[i] ? `<div class="slot full">${plantImg(P[flat[i]], 28)}</div>` : '<div class="slot"></div>';
       }).join('');
       const m = matchRecipe(c.vat);
       let st = 'Положи ингредиенты в котёл', cls = '';
       if (total) {
-        if (m && m.tier <= S.up.mastery) { st = `Получится: ${m.emoji} ${m.name}`; cls = 'ok'; }
+        if (m && m.tier <= S.up.mastery) { st = `Получится: ${potionImg(m, 28)} ${esc(m.name)}`; cls = 'ok'; }
         else if (m) { st = `Нужно Мастерство ${m.tier} (Лавка)`; cls = 'bad'; }
         else { st = 'Эти ингредиенты не складываются в зелье'; cls = 'bad'; }
       }
       const invBtns = Object.entries(S.inv).filter(([, n]) => n > 0).map(([id, n]) =>
-        `<button class="btn" data-act="addvat" data-id="${id}"><span>${P[id].emoji}</span>${esc(P[id].name)} ×${n}</button>`).join('')
+        `<button class="btn" data-act="addvat" data-id="${id}"><span>${plantImg(P[id], 28)}</span>${esc(P[id].name)} ×${n}</button>`).join('')
         || '<div class="muted" style="padding:8px;text-align:center">Нет ингредиентов — вырасти их в Саду или купи в Лавке</div>';
       const ok = m && m.tier <= S.up.mastery;
       body = `
         <div class="vat">${slots}</div>
-        <div class="status ${cls}">${esc(st)}</div>
+        <div class="status ${cls}">${st}</div>
         <div style="display:flex;gap:4px">
           <button class="btn red ${total ? '' : 'off'}" style="flex:1" data-act="clearvat">🗑 Очистить</button>
           <button class="btn green ${ok ? '' : 'off'}" style="flex:2" data-act="brew">🔥 Варить${ok ? ` (${fmt(brewTime(m.brew))})` : ''}</button>
@@ -528,7 +538,7 @@
     const ings = PLANTS.map((p) => {
       if (p.level > S.level) return `<div class="parch item" style="opacity:.5"><div class="ico">🔒</div><div class="meta"><b>???</b><small>Откроется на уровне ${p.level}</small></div></div>`;
       const pr = ingPrice(p.id);
-      return `<div class="parch item"><div class="ico">${p.emoji}</div><div class="meta"><b>${esc(p.name)}</b>
+      return `<div class="parch item"><div class="ico">${plantImg(p, 42)}</div><div class="meta"><b>${esc(p.name)}</b>
         <small>${esc(p.desc)} В запасе: ${S.inv[p.id] || 0}</small></div>
         <button class="btn small ${S.coins >= pr ? '' : 'off'}" data-act="buyIng" data-id="${p.id}">🪙 ${pr}</button></div>`;
     }).join('');
@@ -563,7 +573,7 @@
       const locked = p.level > S.level;
       if (locked) return `<div class="parch item" style="opacity:.5"><div class="ico">🔒</div><div class="meta"><b>???</b><small>Откроется на уровне ${p.level}</small></div></div>`;
       const can = S.coins >= p.seed;
-      return `<div class="parch item"><div class="ico">${p.emoji}</div><div class="meta"><b>${esc(p.name)}</b>
+      return `<div class="parch item"><div class="ico">${plantImg(p, 42)}</div><div class="meta"><b>${esc(p.name)}</b>
         <small>Растёт ${fmt(p.grow * 1000)} · ${esc(p.desc)}</small></div>
         <button class="btn small green ${can ? '' : 'off'}" data-act="plant" data-i="${i}" data-id="${p.id}">🪙 ${p.seed}</button></div>`;
     }).join('');
@@ -571,12 +581,12 @@
   }
 
   function recipeLine(p) {
-    return Object.entries(p.recipe).map(([id, n]) => `${P[id].emoji}×${n}`).join(' + ');
+    return Object.entries(p.recipe).map(([id, n]) => `${plantImg(P[id], 22)}×${n}`).join(' + ');
   }
   function openOrders() {
     const rows = S.orders.map((o) => {
       const p = POT[o.potion], v = VIS[o.visitor], have = (S.potions[o.potion] || 0) > 0;
-      return `<div class="parch item"><div class="ico">${p.emoji}</div><div class="meta"><b>${esc(p.name)}</b>
+      return `<div class="parch item"><div class="ico">${potionImg(p, 42)}</div><div class="meta"><b>${esc(p.name)}</b>
         <small>${v.emoji} ${esc(v.name)} · ${recipeLine(p)}</small>
         <small>${have ? '✅ Зелье готово — гость скоро заберёт' : `Варка: ${fmt(brewTime(p.brew))}`}</small></div>
         <div class="cost">🪙 ${o.reward}</div></div>`;
@@ -587,7 +597,7 @@
     const rows = POTIONS.map((p) => {
       if (p.tier > S.up.mastery) return `<div class="parch item" style="opacity:.55"><div class="ico">🔒</div><div class="meta"><b>${esc(p.name)}</b>
         <small>Нужно Мастерство ${p.tier}</small></div></div>`;
-      return `<div class="parch item"><div class="ico">${p.emoji}</div><div class="meta"><b>${esc(p.name)}</b>
+      return `<div class="parch item"><div class="ico">${potionImg(p, 42)}</div><div class="meta"><b>${esc(p.name)}</b>
         <small>${recipeLine(p)} · варка ${fmt(brewTime(p.brew))}</small><small><i>${esc(p.desc)}</i></small></div>
         <div class="cost">🪙 ${p.price}</div></div>`;
     }).join('');
