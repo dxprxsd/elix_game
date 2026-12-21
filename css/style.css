@@ -163,10 +163,17 @@ h2,h3{font-family:var(--f-head);font-weight:400;margin:0}
 .muted{opacity:.7;font-size:12px}
 
 /* ---------- САД ---------- */
-.garden{background:
-  var(--noise),
-  radial-gradient(circle at 50% 0%,#2c3a2a55,transparent 60%),
-  linear-gradient(#10150f,#0a0d09);min-height:100%}
+.garden{
+  position: relative;
+  min-height: 100%;
+  background:
+    linear-gradient(
+      rgba(10, 7, 12, 0.30),
+      rgba(10, 7, 12, 0.55)
+    ),
+    url("../assets/room.png") center center / cover no-repeat;
+  background-color: #0b070e;
+}
 .plots{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:6px 6px 12px}
 .plot{position:relative;aspect-ratio:1;border:0;cursor:pointer;background:
   var(--noise),repeating-linear-gradient(90deg,#3a2616 0 10px,#33210f 10px 12px);
