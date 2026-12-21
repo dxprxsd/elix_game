@@ -279,26 +279,49 @@ h2,h3{font-family:var(--f-head);font-weight:400;margin:0}
 #screen.with-bell .screen-pad{padding-top:62px}
 
 
-/* ===== Корректировка сцены хижины ===== */
 
-.stage {
-  transform: scale(1.10);
-  transform-origin: center top;
+/* ===== Полноэкранная сцена хижины ===== */
+
+/* Сцена занимает всю ширину и высоту хижины */
+.hut {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0b080e;
 }
 
-/* Персонажи становятся немного меньше и опускаются */
-.visitor {
-  height: 86%;
-  bottom: 0;
+/* Убираем вычисленные отступы и масштабирование */
+.hut .stage {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  transform: none !important;
+  transform-origin: center center;
 }
 
-.v-img {
+/* Изображение заполняет сцену от края до края */
+.hut .stage-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  transform: none;
+}
+
+/* Персонажи */
+.hut .visitor {
+  bottom: -8%;
+  height: 100%;
+}
+
+/* Изображение персонажа */
+.hut .v-img {
   height: 98%;
   width: auto;
   max-width: none;
-}
-
-/* Не даём содержимому сцены выходить за пределы хижины */
-.hut {
-  overflow: hidden;
 }
