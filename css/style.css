@@ -12,8 +12,8 @@
   --blood:#b33a4a;
   --violet:#8a6bbf;
   --txt:#e6dcc8;
-  --f-ui:'Pixelify Sans','Press Start 2P',monospace;
-  --f-head:'Underdog','Georgia',serif;
+  --f-ui:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;
+  --f-head:'Underdog',Georgia,'Times New Roman',serif;
   --f-goth:'UnifrakturCook','Old English Text MT',serif;
   --noise:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
 }
@@ -72,84 +72,86 @@ h2,h3{font-family:var(--f-head);font-weight:400;margin:0}
 .xpbar i{display:block;height:100%;background:linear-gradient(#a98ad8,#6b4ea3)}
 .icon-btn{width:38px;height:38px;padding:0;font-size:17px;margin:2px}
 
-/* ---------- ХИЖИНА / ОКНО ---------- */
-.hut{position:relative;min-height:100%;height:100%;overflow:hidden;
-  background:
-    var(--noise),
-    repeating-linear-gradient(0deg,#1d1722 0 22px,#150f19 22px 24px),
-    linear-gradient(#1b1421,#0c080f)}
-.hut::before{content:"";position:absolute;inset:0;
-  background:repeating-linear-gradient(90deg,transparent 0 58px,rgba(0,0,0,.35) 58px 60px);pointer-events:none}
-.window{position:absolute;left:50%;top:5%;transform:translateX(-50%);width:66%;aspect-ratio:1/1.08;
-  border:12px solid #3a2616;
-  box-shadow:0 0 0 4px #1a0f08, 0 0 40px rgba(255,170,60,.08) inset, 0 12px 0 0 #1a0f08;
-  background:#000;overflow:hidden}
-.window .view{position:absolute;inset:0;overflow:hidden}
-.sky-day{background:linear-gradient(#5f6d8f,#a78c82 70%,#c9a47a)}
-.sky-morning{background:linear-gradient(#3a3e66,#b0707a 65%,#e7a77a)}
-.sky-evening{background:linear-gradient(#2a2150,#8b4568 65%,#d98a5c)}
-.sky-night{background:linear-gradient(#070a1c,#1d1738 70%,#2d2146)}
-.view .orb{position:absolute;top:12%;right:16%;width:20%;aspect-ratio:1;border-radius:50%}
-.sky-night .orb{background:#e8e4d0;box-shadow:0 0 25px 6px rgba(230,226,200,.35),inset -8px -4px 0 #bdb89f}
-.sky-day .orb,.sky-morning .orb,.sky-evening .orb{background:#f3d789;box-shadow:0 0 30px 8px rgba(255,210,120,.4)}
-.sky-morning .orb{top:42%;right:70%}
-.sky-evening .orb{top:44%;right:12%;background:#e98a58}
-.view .stars{position:absolute;inset:0;opacity:0;
-  background-image:radial-gradient(1.5px 1.5px at 20% 20%,#fff,transparent),radial-gradient(1.5px 1.5px at 60% 12%,#fff,transparent),radial-gradient(1px 1px at 80% 40%,#fff,transparent),radial-gradient(1px 1px at 35% 55%,#fff,transparent),radial-gradient(1.5px 1.5px at 12% 70%,#fff,transparent)}
-.sky-night .stars{opacity:.9}
-.view .hills{position:absolute;left:-10%;right:-10%;bottom:0;height:34%;
+/* ---------- ХИЖИНА / ОКНО (фон assets/window.png) ---------- */
+.hut{position:absolute;inset:0;overflow:hidden;background:#0b080e}
+.stage{position:absolute;left:0;top:0;width:100%;height:100%;--wh:240px}
+.stage-bg{position:absolute;inset:0;z-index:0;
+  background:var(--noise),repeating-linear-gradient(0deg,#1d1722 0 22px,#150f19 22px 24px),linear-gradient(#1b1421,#0c080f)}
+.stage-bg::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 58px,rgba(0,0,0,.35) 58px 60px)}
+.stage.m-hole .stage-bg,.stage.m-opaque .stage-bg{display:none}
+.stage-img{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;-webkit-user-drag:none;user-select:none}
+.stage.m-hole .stage-img{z-index:3}              /* стекло прозрачное: небо и гость позади картинки */
+.sky{position:absolute;z-index:2;overflow:hidden;pointer-events:none;
+  background:linear-gradient(var(--s1,#05071a),var(--s2,#0d1030) 60%,var(--s3,#1d1738))}
+.stage.m-opaque .sky{background:none}            /* картинка без прозрачности: своё небо не рисуем */
+.stage.m-opaque .sky .orb,.stage.m-opaque .sky .stars,.stage.m-opaque .sky .hills{display:none}
+.stars{position:absolute;inset:0;opacity:0;
+  background-image:radial-gradient(1.5px 1.5px at 20% 20%,#fff,transparent),radial-gradient(1.5px 1.5px at 60% 12%,#fff,transparent),radial-gradient(1px 1px at 80% 40%,#fff,transparent),radial-gradient(1px 1px at 35% 45%,#fff,transparent),radial-gradient(1.5px 1.5px at 12% 62%,#fff,transparent),radial-gradient(1px 1px at 90% 18%,#fff,transparent)}
+.orb{position:absolute;width:20%;aspect-ratio:1;border-radius:50%;opacity:0;transform:translate(-50%,-50%)}
+.orb.sun{background:#f3d789;box-shadow:0 0 30px 8px rgba(255,210,120,.45)}
+.orb.moon{background:#e8e4d0;box-shadow:0 0 25px 6px rgba(230,226,200,.35),inset -8px -4px 0 #bdb89f}
+.hills{position:absolute;left:-10%;right:-10%;bottom:0;height:30%;
   background:radial-gradient(ellipse at 30% 100%,#0b0810 58%,transparent 59%),radial-gradient(ellipse at 80% 100%,#120d17 55%,transparent 56%)}
-.view .trees{position:absolute;left:0;right:0;bottom:0;height:42%;
-  background:
-   linear-gradient(#070509,#070509) 8% 100%/6px 55% no-repeat,
-   linear-gradient(#070509,#070509) 14% 100%/5px 40% no-repeat,
-   linear-gradient(#070509,#070509) 90% 100%/6px 50% no-repeat;
-  opacity:.9}
-.window::before,.window::after{content:"";position:absolute;z-index:3;background:#3a2616;box-shadow:0 0 0 2px #1a0f08}
-.window::before{left:50%;top:0;bottom:0;width:8px;transform:translateX(-50%)}
-.window::after{top:50%;left:0;right:0;height:8px;transform:translateY(-50%)}
-.window .glass{position:absolute;inset:0;z-index:4;pointer-events:none;
-  background:linear-gradient(115deg,rgba(255,255,255,.07) 0 18%,transparent 18% 30%,rgba(255,255,255,.04) 30% 34%,transparent 34%)}
+.win-frame{display:none;position:absolute;z-index:4;pointer-events:none;border:12px solid #3a2616;
+  box-shadow:0 0 0 4px #1a0f08,0 12px 0 0 #1a0f08}
+.win-frame::before,.win-frame::after{content:"";position:absolute;background:#3a2616;box-shadow:0 0 0 2px #1a0f08}
+.win-frame::before{left:50%;top:0;bottom:0;width:8px;transform:translateX(-50%)}
+.win-frame::after{top:50%;left:0;right:0;height:8px;transform:translateY(-50%)}
+.stage.m-none .win-frame{display:block}
+.tint{position:absolute;inset:0;z-index:5;pointer-events:none;mix-blend-mode:multiply}
 
-.visitor{position:absolute;left:50%;bottom:-70%;transform:translateX(-50%);z-index:2;
-  font-size:76px;line-height:1;
-  filter:drop-shadow(0 4px 0 rgba(0,0,0,.7)) saturate(.85) contrast(1.05)}
-.visitor.in{bottom:6%;animation:rise .55s cubic-bezier(.2,1.2,.4,1)}
-@keyframes rise{from{bottom:-70%}to{bottom:6%}}
-.visitor img{width:96px;height:96px;image-rendering:pixelated}
-.bubble{position:absolute;left:6%;right:6%;top:6%;z-index:5;padding:8px 10px;font-size:13px;line-height:1.25;
+/* посетитель — крупный, занимает почти всё окно */
+.visitor{position:absolute;left:50%;bottom:0;height:100%;transform:translateX(-50%);z-index:2;display:none;
+  align-items:flex-end;justify-content:center;filter:drop-shadow(0 4px 0 rgba(0,0,0,.7)) saturate(.9)}
+.visitor.in{display:flex}
+.visitor.in.anim{animation:rise .55s cubic-bezier(.2,1.2,.4,1)}
+@keyframes rise{from{transform:translate(-50%,75%)}to{transform:translate(-50%,0)}}
+.v-img{height:98%;width:auto;max-width:none;display:block;image-rendering:pixelated}
+.v-emo{font-size:calc(var(--wh,240px) * .66);line-height:1;padding-bottom:3%}
+.queue-row{position:absolute;left:6px;bottom:4px;z-index:3;display:flex;gap:4px;align-items:flex-end;filter:brightness(.5) drop-shadow(0 2px 0 #000)}
+.queue-row .v-img{height:46px}
+.queue-row .v-emo{font-size:28px;padding:0}
+
+.bubble{position:absolute;z-index:8;padding:8px 10px;font-size:13px;line-height:1.25;
   background:var(--paper);color:var(--ink);opacity:0;transform:translateY(-6px);transition:.25s;pointer-events:none;
   box-shadow:0 -3px 0 var(--edge),0 3px 0 var(--edge),-3px 0 0 var(--edge),3px 0 0 var(--edge)}
 .bubble.show{opacity:1;transform:none}
-.bubble b{display:block;font-family:var(--f-head);font-weight:400;margin-bottom:2px;color:#5a2a2a}
+.bubble b{display:block;font-family:var(--f-head);font-weight:400;font-size:14px;margin-bottom:2px;color:#5a2a2a}
 
 /* бумажки с заказами на раме окна */
-.papers .paper{position:absolute;width:24%;min-width:78px;padding:7px 6px 8px;text-align:center;z-index:7;
-  background:var(--paper-l);color:var(--ink);font-size:11px;line-height:1.15;cursor:pointer;
+.papers{position:absolute;z-index:7;display:flex;flex-wrap:wrap;justify-content:center;gap:12px 8px}
+.paper{position:relative;width:31%;min-width:76px;max-width:118px;padding:8px 5px 8px;text-align:center;
+  background:var(--paper-l);color:var(--ink);font-size:12px;font-weight:600;line-height:1.15;cursor:pointer;
   box-shadow:3px 4px 0 rgba(0,0,0,.55);animation:swing 4s ease-in-out infinite;transform-origin:50% 0}
-.papers .paper::before{content:"";position:absolute;inset:0;background:var(--noise);opacity:.45;mix-blend-mode:multiply;pointer-events:none}
-.papers .paper::after{content:"";position:absolute;left:50%;top:-5px;width:10px;height:10px;margin-left:-5px;background:#a02a3a;
+.paper::before{content:"";position:absolute;inset:0;background:var(--noise);opacity:.45;mix-blend-mode:multiply;pointer-events:none}
+.paper::after{content:"";position:absolute;left:50%;top:-5px;width:10px;height:10px;margin-left:-5px;background:#a02a3a;
   border-radius:50%;box-shadow:inset -2px -2px 0 rgba(0,0,0,.4),0 2px 0 rgba(0,0,0,.4)}
-.paper .pe{font-size:26px;display:block;margin-bottom:2px}
-.paper .pr{display:block;margin-top:3px;color:#6a4a10;font-weight:600}
+.paper .pe{font-size:28px;display:block;margin-bottom:2px}
+.paper .pr{display:block;margin-top:3px;color:#6a4a10}
 .paper.ready{outline:3px dashed #3a7a3a;outline-offset:2px}
-.paper:nth-child(1){left:2%;top:46%}
-.paper:nth-child(2){right:2%;top:49%}
-.paper:nth-child(3){left:3%;top:66%}
-.paper:nth-child(4){right:3%;top:68%}
-.paper:nth-child(5){left:27%;top:60%}
-.paper:nth-child(6){right:27%;top:62%}
-.paper:nth-child(odd){--r:-4deg}.paper:nth-child(even){--r:3deg}
+.paper.sel{outline:3px solid var(--gold);outline-offset:3px}
+.paper.match{animation:swing 4s ease-in-out infinite,matchglow .8s infinite alternate}
+@keyframes matchglow{to{box-shadow:3px 4px 0 rgba(0,0,0,.55),0 0 18px 4px rgba(224,184,76,.85)}}
+.paper:nth-child(odd){--r:-3deg}.paper:nth-child(even){--r:2.5deg}
 @keyframes swing{0%,100%{transform:rotate(var(--r,0deg))}50%{transform:rotate(calc(var(--r,0deg) + 1.8deg))}}
 
-.shelf{position:absolute;left:0;right:0;bottom:0;height:17%;
-  background:linear-gradient(#2a1b10 0 8px,#1a100a 8px);box-shadow:0 -4px 0 #0e0805;
-  display:flex;justify-content:space-around;align-items:flex-start;padding-top:2px;font-size:24px;z-index:3}
-.candle{position:absolute;bottom:17%;font-size:24px;z-index:4;animation:flick 1.3s infinite steps(2)}
-@keyframes flick{50%{filter:brightness(1.35)}}
-.orders-btn{position:absolute;right:8px;bottom:calc(17% + 8px);z-index:9}
+/* полка выдачи: сюда попадают готовые зелья */
+.shelf{position:absolute;left:0;right:0;bottom:0;z-index:10;padding:6px 8px calc(8px + env(safe-area-inset-bottom) * 0);
+  background:linear-gradient(#5a3b22 0 4px,#3a2616 4px 10px,#24160c 10px);box-shadow:0 -4px 0 #120905}
+.shelf-title{font-size:12px;opacity:.85;text-align:center;margin:2px 0 8px;min-height:15px;color:var(--paper-l)}
+.shelf-row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;min-height:58px;align-items:center}
+.sitem{position:relative;width:58px;height:58px;border:0;padding:0;background:#1a1009;cursor:pointer;display:grid;place-items:center;font-size:32px;color:var(--txt);
+  box-shadow:0 -3px 0 #000,0 3px 0 #000,-3px 0 0 #000,3px 0 0 #000,inset 0 -5px 0 rgba(0,0,0,.4)}
+.sitem small{position:absolute;right:3px;bottom:1px;font-size:13px;font-weight:700;text-shadow:0 1px 0 #000,1px 0 0 #000;color:#fff}
+.sitem.sel{background:#3b2d12;outline:3px solid var(--gold);outline-offset:2px;transform:translateY(-4px)}
+.sitem.match{animation:matchglow .8s infinite alternate}
+.shelf-empty{font-size:13px;opacity:.5}
+.orders-btn{position:absolute;right:8px;bottom:118px;z-index:9}
 .orders-btn .badge{display:inline-block;min-width:20px;padding:1px 5px;margin-left:6px;background:var(--blood);color:#fff;font-size:12px;border:2px solid #000}
-.hut-hint{position:absolute;left:16%;bottom:calc(17% + 14px);font-size:11px;opacity:.55;max-width:40%;z-index:9}
+.hut-hint{position:absolute;left:10px;bottom:124px;font-size:12px;opacity:.7;max-width:46%;z-index:9;text-shadow:0 2px 0 #000}
+
+/* картинки вместо эмодзи (assets/plants, assets/potions) */
+.ico-img{width:1.3em;height:1.3em;object-fit:contain;image-rendering:pixelated;vertical-align:-.3em}
 
 /* ---------- общие экраны ---------- */
 .screen-pad{padding:12px 10px 20px}
@@ -232,7 +234,6 @@ h2,h3{font-family:var(--f-head);font-weight:400;margin:0}
 #loader{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;text-align:center;
   background:
     linear-gradient(rgba(0,0,0,.30),rgba(0,0,0,.62)),
-    url('../assets/hijina.jpeg') center/cover no-repeat,
     radial-gradient(circle at 50% 30%,#2e1c3a,#0d0a10 70%);
   transition:opacity .7s}
 #loader.hide{opacity:0;pointer-events:none}
@@ -250,3 +251,29 @@ h2,h3{font-family:var(--f-head);font-weight:400;margin:0}
   body{background:#050307}
   .hut,.garden,.lab,.shop{min-height:100%}
 }
+
+/* ---------- очередь у окна и колокольчик ---------- */
+#topbar{position:relative;z-index:30}
+.lvl{position:relative}
+.bell{position:absolute;top:100%;left:0;margin:14px 4px 0;padding:8px 12px;font-size:15px;z-index:30;
+  animation:bellshake 1.8s infinite;transform-origin:50% 0}
+.bell.ring{animation:bellshake .45s 6, glowbell 1.2s infinite alternate}
+.bell .badge{display:inline-block;min-width:20px;margin-left:8px;padding:1px 6px;background:var(--blood);color:#fff;font-size:12px;border:2px solid #000}
+@keyframes bellshake{0%,70%,100%{transform:rotate(0)}75%{transform:rotate(-9deg)}85%{transform:rotate(8deg)}92%{transform:rotate(-4deg)}}
+@keyframes glowbell{to{filter:drop-shadow(0 0 8px #e0b84c)}}
+
+/* ---------- имя игрока ---------- */
+.lvl .row>span:first-child{display:flex;gap:4px;min-width:0}
+.pname{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;color:var(--paper-l);font-weight:700}
+.name-input{display:block;width:100%;margin:10px 0 6px;padding:10px;font:inherit;font-size:18px;color:var(--txt);
+  background:#0d0a10;border:3px solid #3a2c47;border-radius:0;outline:none;-webkit-user-select:text;user-select:text}
+.name-input:focus{border-color:var(--violet)}
+.brew-ico{position:absolute;left:0;right:0;top:-10px;text-align:center;font-size:44px;z-index:3;animation:bob 1s infinite alternate}
+
+/* ---------- логотип на экране загрузки ---------- */
+.loader-logo{display:block;margin:0 auto 20px;width:min(80%,340px);height:auto;
+  filter:drop-shadow(0 0 18px rgba(160,110,255,.5)) drop-shadow(0 4px 0 #000);animation:logopulse 3.2s ease-in-out infinite}
+@keyframes logopulse{50%{filter:drop-shadow(0 0 30px rgba(190,140,255,.85)) drop-shadow(0 4px 0 #000)}}
+.loader-logo[hidden],.game-title[hidden]{display:none}
+
+#screen.with-bell .screen-pad{padding-top:62px}

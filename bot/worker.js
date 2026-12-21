@@ -50,23 +50,24 @@ async function handleMessage(env, msg) {
     });
   }
 
-  // /start, /play и любое другое сообщение
-  const photo = await tg(env, 'sendPhoto', {
-    chat_id: chatId,
-    photo: `${env.WEBAPP_URL}/assets/hijina.jpeg`,
-    caption: WELCOME,
-    parse_mode: 'HTML',
-    reply_markup: playKeyboard(env),
-  });
-  if (!photo.ok) {
-    // если картинки нет — отправляем обычное сообщение
-    return tg(env, 'sendMessage', {
+  // /start, /play и любое другое сообщение: пробуем картинку в разных форматах
+  for (const ext of ['jpeg', 'jpg', 'png', 'webp']) {
+    const photo = await tg(env, 'sendPhoto', {
       chat_id: chatId,
-      text: WELCOME,
+      photo: `${env.WEBAPP_URL}/assets/hijina.${ext}`,
+      caption: WELCOME,
       parse_mode: 'HTML',
       reply_markup: playKeyboard(env),
     });
+    if (photo.ok) return photo;
   }
+  // картинки нет — обычное сообщение
+  return tg(env, 'sendMessage', {
+    chat_id: chatId,
+    text: WELCOME,
+    parse_mode: 'HTML',
+    reply_markup: playKeyboard(env),
+  });
 }
 
 async function setup(env, origin) {

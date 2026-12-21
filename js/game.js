@@ -108,6 +108,7 @@
 
   /* ---------- баланс ---------- */
   const VAT_MAX = 4;
+  const MAX_QUEUE = 4; // сколько клиентов может ждать у окна
   const MAX_PLOTS = 9;
   const START_PLOTS = 4;
   const MASTERY_COST = { 2: 250, 3: 700, 4: 1800 };
@@ -121,21 +122,42 @@
   const brewTime = (base) => Math.round(base * Math.pow(0.9, S.up.speed)) * 1000;
   const ingPrice = (id) => P[id].seed * 3;
 
+
   /* ==========================================================
-     СОСТОЯНИЕ И СОХРАНЕНИЕ
+     НАСТРОЙКИ ВНЕШНЕГО ВИДА
      ========================================================== */
-  const KEY = 'elix_save_v1';
+  // Если в window.png нет прозрачного «стекла», посетитель рисуется в этом прямоугольнике
+  // (числа — проценты от размера картинки: x, y — левый верхний угол, w, h — размер).
+  const WINDOW_RECT = { x: 17, y: 6, w: 66, h: 40 };
+  // Сколько реальных минут длятся игровые сутки (день → вечер → ночь → утро). 0 = по часам устройства.
+  const DAY_CYCLE_MIN = 24;
+  const MAX_NAME = 16;
+
+  /* ==========================================================
+     ИГРОК, СОСТОЯНИЕ И СОХРАНЕНИЕ
+     У каждого игрока Telegram своё сохранение: ключ содержит его id,
+     а облако Telegram (CloudStorage) и так хранит данные отдельно для каждого аккаунта.
+     ========================================================== */
+  const tgUser = (() => { try { return (TG && TG.initDataUnsafe && TG.initDataUnsafe.user) || null; } catch (e) { return null; } })();
+  const UID = tgUser && tgUser.id ? String(tgUser.id) : 'guest';
+  const KEY = 'elix_save_' + UID;
+  const CLOUD_KEY = 'elix_save';
+  const cleanName = (s) => String(s || '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
+  const defaultName = () => cleanName(tgUser && (tgUser.first_name || tgUser.username)) || 'Алхимик';
+
   let S = null;
 
   function defState() {
     return {
-      v: 1,
+      v: 3,
+      name: defaultName(), named: false,
       coins: 30, xp: 0, level: 1,
       plots: Array(START_PLOTS).fill(null),       // null | {p, ready}
-      inv: { thorn_root: 2, gravemoss: 1 },        // ингредиенты
-      potions: {},                                 // готовые зелья
+      inv: {},                                     // ингредиенты (только то, что выросло/куплено)
+      potions: {},                                 // готовые зелья на полке выдачи
       cauldrons: [{ vat: {}, brewing: null }],     // brewing: {potion, ready}
-      orders: [],
+      queue: [],                                   // клиенты, ждущие у окна
+      orders: [],                                  // принятые заказы (бумажки на раме)
       up: { speed: 0, mastery: 1 },
       nextVisit: now() + 2500,
       savedAt: now(),
@@ -150,6 +172,10 @@
     out.up = Object.assign(d.up, s.up || {});
     if (!Array.isArray(out.plots) || !out.plots.length) out.plots = d.plots;
     if (!Array.isArray(out.cauldrons) || !out.cauldrons.length) out.cauldrons = d.cauldrons;
+    if (!Array.isArray(out.queue)) out.queue = [];
+    if (!Array.isArray(out.orders)) out.orders = [];
+    out.name = cleanName(out.name) || defaultName();
+    out.v = 3;
     return out;
   }
 
@@ -161,7 +187,7 @@
         cloudOK = !!(TG && TG.CloudStorage && TG.isVersionAtLeast && TG.isVersionAtLeast('6.9'));
         if (!cloudOK) return res(null);
         const t = setTimeout(() => { if (!done) { done = true; res(null); } }, 2500);
-        TG.CloudStorage.getItem(KEY, (err, val) => {
+        TG.CloudStorage.getItem(CLOUD_KEY, (err, val) => {
           if (done) return; done = true; clearTimeout(t);
           res(!err && val ? val : null);
         });
@@ -172,47 +198,239 @@
     let local = null;
     try { local = localStorage.getItem(KEY); } catch (e) {}
     const cloud = await cloudGet();
-    const cands = [local, cloud].map((x) => { try { return x ? JSON.parse(x) : null; } catch (e) { return null; } }).filter(Boolean);
+    const cands = [local, cloud].map((x) => { try { return x ? JSON.parse(x) : null; } catch (e) { return null; } })
+      .filter((x) => x && x.v >= 2);
     cands.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
     return cands[0] ? migrate(cands[0]) : defState();
+  }
+  // В облаке Telegram значение не больше 4096 символов — лишнее (очередь клиентов) не отправляем
+  function cloudPayload() {
+    const o = Object.assign({}, S);
+    let j = JSON.stringify(o);
+    if (j.length > 3900) { o.queue = []; j = JSON.stringify(o); }
+    if (j.length > 3900) { o.orders = o.orders.slice(0, 3); j = JSON.stringify(o); }
+    return j.length <= 4000 ? j : null;
   }
   function save(toCloud) {
     if (!S) return;
     S.savedAt = now();
-    const j = JSON.stringify(S);
-    try { localStorage.setItem(KEY, j); } catch (e) {}
-    if (toCloud && cloudOK && j.length < 4000) {
-      try { TG.CloudStorage.setItem(KEY, j, () => {}); } catch (e) {}
+    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+    if (toCloud && cloudOK) {
+      const j = cloudPayload();
+      if (j) { try { TG.CloudStorage.setItem(CLOUD_KEY, j, () => {}); } catch (e) {} }
+    }
+  }
+
+  /* ==========================================================
+     КАРТИНКИ: найденные файлы заменяют эмодзи везде
+       assets/plants/<id>.png   assets/potions/<id>.png   assets/visitors/<id>.png
+     ========================================================== */
+  const IMG = { plants: {}, potions: {}, visitors: {} };
+  const SPRITE_EXTS = ['png', 'webp', 'jpg', 'jpeg'];
+  const BG_EXTS = ['jpeg', 'jpg', 'png', 'webp', 'gif', 'avif', 'jfif', 'bmp', 'svg', 'JPEG', 'JPG', 'PNG'];
+
+  // Ищет картинку assets/<name>.<любое расширение>
+  function findImage(base, exts) {
+    const urls = (exts || BG_EXTS).map((e) => `${base}.${e}`);
+    return new Promise((res) => {
+      let i = 0;
+      const next = () => {
+        if (i >= urls.length) return res(null);
+        const u = urls[i++], im = new Image();
+        im.onload = () => res(u);
+        im.onerror = next;
+        im.src = u;
+      };
+      next();
+    });
+  }
+  function loadSprites() {
+    const jobs = [];
+    [['plants', PLANTS], ['potions', POTIONS], ['visitors', VISITORS]].forEach(([kind, list]) =>
+      list.forEach((it) => jobs.push(findImage(`assets/${kind}/${it.id}`, SPRITE_EXTS).then((u) => { if (u) IMG[kind][it.id] = u; }))));
+    return Promise.all(jobs);
+  }
+  function icon(kind, id) {
+    const u = IMG[kind][id];
+    if (u) return `<img class="ico-img" src="${u}" alt="">`;
+    return ({ plants: P, potions: POT, visitors: VIS })[kind][id].emoji;
+  }
+  const plantIcon = (id) => icon('plants', id);
+  const potionIcon = (id) => icon('potions', id);
+  function visitorIcon(id) {
+    const u = IMG.visitors[id];
+    return u ? `<img class="v-img" src="${u}" alt="">` : `<span class="v-emo">${VIS[id].emoji}</span>`;
+  }
+
+  /* ---------- фон хижины: window.png ---------- */
+  let WIN = null; // { url, ratio, hole:{x,y,w,h}|null }
+  const winRect = () => (WIN && WIN.hole) || WINDOW_RECT;
+
+  // Ищет в картинке самую большую прозрачную область, не касающуюся краёв, — это «стекло»:
+  // за ним игра рисует небо и посетителя.
+  function analyzeWindow(url) {
+    return new Promise((res) => {
+      const im = new Image();
+      im.onload = () => {
+        const out = { url, ratio: (im.naturalWidth / im.naturalHeight) || 0.6, hole: null };
+        try {
+          const W = 96, H = Math.max(8, Math.round(W / out.ratio));
+          const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+          const cx = cv.getContext('2d', { willReadFrequently: true });
+          cx.drawImage(im, 0, 0, W, H);
+          const d = cx.getImageData(0, 0, W, H).data;
+          const seen = new Uint8Array(W * H);
+          const comps = [];
+          for (let s = 0; s < W * H; s++) {
+            if (seen[s] || d[s * 4 + 3] >= 110) continue;
+            const stack = [s]; seen[s] = 1;
+            let n = 0, x0 = W, y0 = H, x1 = 0, y1 = 0, edge = false;
+            while (stack.length) {
+              const p = stack.pop(), x = p % W, y = (p / W) | 0;
+              n++;
+              if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+              if (x === 0 || y === 0 || x === W - 1 || y === H - 1) edge = true;
+              [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dy]) => {
+                const nx = x + dx, ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= W || ny >= H) return;
+                const q = ny * W + nx;
+                if (!seen[q] && d[q * 4 + 3] < 110) { seen[q] = 1; stack.push(q); }
+              });
+            }
+            if (!edge) comps.push({ n, x0, y0, x1, y1 });
+          }
+          // «стекло» = самая большая прозрачная область + её соседи-створки (если окно разделено перекладинами)
+          const big = comps.reduce((m, c) => (!m || c.n > m.n ? c : m), null);
+          if (big && big.n >= W * H * 0.04) {
+            const part = comps.filter((c) => c.n >= big.n * 0.15);
+            const x0 = Math.min(...part.map((c) => c.x0)), y0 = Math.min(...part.map((c) => c.y0));
+            const x1 = Math.max(...part.map((c) => c.x1)), y1 = Math.max(...part.map((c) => c.y1));
+            out.hole = { x: x0 / W * 100, y: y0 / H * 100, w: (x1 - x0 + 1) / W * 100, h: (y1 - y0 + 1) / H * 100 };
+          }
+        } catch (e) { /* canvas недоступен — используем WINDOW_RECT */ }
+        res(out);
+      };
+      im.onerror = () => res(null);
+      im.src = url;
+    });
+  }
+
+  /* ==========================================================
+     ДЕНЬ И НОЧЬ: плавная смена по игровому времени
+     ========================================================== */
+  const ui = { screen: 'hut', cauldron: 0, cur: null, ring: 0, sel: null, hourOverride: null, lockModal: false, lastShown: '' };
+
+  function gameHour() {
+    if (ui.hourOverride != null) return ui.hourOverride;
+    if (!DAY_CYCLE_MIN) { const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600; }
+    const cyc = DAY_CYCLE_MIN * 60000;
+    return ((now() % cyc) / cyc) * 24;
+  }
+  function hourPart() {
+    const h = gameHour();
+    if (h >= 5 && h < 11) return 'morning';
+    if (h >= 11 && h < 18) return 'day';
+    if (h >= 18 && h < 22.5) return 'evening';
+    return 'night';
+  }
+  const PART_NAME = { morning: 'Утро', day: 'День', evening: 'Вечер', night: 'Ночь' };
+
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  // час, верх неба, середина, низ, оттенок интерьера [r,g,b,alpha]
+  const KF = [
+    [0,    '#05071a', '#0d1030', '#1d1738', [18, 22, 70, .42]],
+    [4.5,  '#0a0e26', '#1d1c40', '#3a2a50', [22, 26, 76, .38]],
+    [6,    '#2b2f5e', '#8a5a78', '#e29a6e', [255, 170, 150, .14]],
+    [8,    '#4d5f86', '#8a8fa0', '#c9a47a', [255, 255, 255, 0]],
+    [12,   '#6d7fa6', '#9aa5b8', '#c8b89a', [255, 255, 255, 0]],
+    [17,   '#5a6490', '#a58a8a', '#dba070', [255, 255, 255, 0]],
+    [19,   '#3a2a5a', '#b0506a', '#f08a50', [255, 150, 120, .16]],
+    [20.5, '#1c1840', '#5a2f60', '#a04a60', [120, 90, 150, .28]],
+    [22,   '#0a0c24', '#161236', '#261c42', [18, 22, 70, .4]],
+    [24,   '#05071a', '#0d1030', '#1d1738', [18, 22, 70, .42]],
+  ].map(([h, a, b, c, t]) => ({ h, a: hex(a), b: hex(b), c: hex(c), t }));
+  const mix = (x, y, k) => x.map((v, i) => Math.round(v + (y[i] - v) * k));
+  const rgb = (a) => `rgb(${a[0]},${a[1]},${a[2]})`;
+
+  function skyAt(h) {
+    h = ((h % 24) + 24) % 24;
+    let i = 0;
+    while (i < KF.length - 2 && h >= KF[i + 1].h) i++;
+    const k0 = KF[i], k1 = KF[i + 1], k = (h - k0.h) / (k1.h - k0.h);
+    const t = mix(k0.t.slice(0, 3), k1.t.slice(0, 3), k);
+    const ta = k0.t[3] + (k1.t[3] - k0.t[3]) * k;
+    return {
+      top: rgb(mix(k0.a, k1.a, k)), mid: rgb(mix(k0.b, k1.b, k)), bot: rgb(mix(k0.c, k1.c, k)),
+      tint: `rgba(${t[0]},${t[1]},${t[2]},${ta.toFixed(3)})`,
+    };
+  }
+  function starsAt(h) {
+    if (h >= 21 || h <= 5) return 1;
+    if (h > 19.5) return (h - 19.5) / 1.5;
+    if (h > 5 && h < 6.5) return 1 - (h - 5) / 1.5;
+    return 0;
+  }
+  function bodiesAt(h) {
+    const arc = (p) => ({ x: 8 + 84 * p, y: 82 - 66 * Math.sin(Math.PI * p) });
+    const sp = (h - 5.5) / 14;                       // солнце: 5:30 → 19:30
+    const hm = h >= 19 ? h - 19 : h + 5, mp = hm / 11; // луна: 19:00 → 6:00
+    return {
+      sun: sp > 0 && sp < 1 ? Object.assign(arc(sp), { low: 1 - Math.sin(Math.PI * sp) }) : null,
+      moon: mp > 0 && mp < 1 ? arc(mp) : null,
+    };
+  }
+  function applySky() {
+    const st = $('.stage');
+    if (!st) return;
+    const h = gameHour(), c = skyAt(h), b = bodiesAt(h), sky = $('.sky', st);
+    sky.style.setProperty('--s1', c.top); sky.style.setProperty('--s2', c.mid); sky.style.setProperty('--s3', c.bot);
+    const sun = $('.sun', sky), moon = $('.moon', sky), stars = $('.stars', sky);
+    if (b.sun) {
+      const col = mix(hex('#f3d789'), hex('#e9743c'), Math.pow(b.sun.low, 1.4));
+      sun.style.cssText = `opacity:1;left:${b.sun.x}%;top:${b.sun.y}%;background:${rgb(col)};box-shadow:0 0 30px 8px rgba(${col[0]},${col[1]},${col[2]},.45)`;
+    } else sun.style.opacity = 0;
+    if (b.moon) moon.style.cssText = `opacity:1;left:${b.moon.x}%;top:${b.moon.y}%`;
+    else moon.style.opacity = 0;
+    stars.style.opacity = starsAt(h);
+    $('.tint', st).style.background = c.tint;
+    const lbl = $('.hut-part'); if (lbl) lbl.textContent = PART_NAME[hourPart()];
+  }
+
+  // Подгоняет «сцену» (картинку окна) под экран по принципу cover и ставит посетителя в окно
+  function layoutStage() {
+    const hut = $('.hut'), st = $('.stage');
+    if (!hut || !st) return;
+    const W = hut.clientWidth, H = hut.clientHeight;
+    if (!W || !H) return;
+    const r = WIN ? WIN.ratio : W / H;
+    let w = W, h = W / r;
+    if (h < H) { h = H; w = H * r; }
+    st.style.width = w + 'px'; st.style.height = h + 'px';
+    st.style.left = (W - w) / 2 + 'px'; st.style.top = '0px';
+    const R = winRect();
+    st.style.setProperty('--wh', (h * R.h / 100) + 'px');
+    // бумажки висят на раме под окном, но не уходят под полку, если экран низкий
+    const pp = $('.papers', st), sh = $('.shelf', hut);
+    if (pp && sh) {
+      const want = h * (R.y + R.h) / 100 + h * 0.015;
+      const maxTop = sh.offsetTop - pp.offsetHeight - 10;
+      pp.style.top = Math.max(h * R.y / 100 + 40, Math.min(want, maxTop)) + 'px';
     }
   }
 
   /* ==========================================================
      ЛОГИКА
      ========================================================== */
-  const ui = { screen: 'hut', cauldron: 0, cur: null, status: null };
-
-  function hourPart() {
-    const h = new Date().getHours();
-    if (h >= 6 && h < 11) return 'morning';
-    if (h >= 11 && h < 18) return 'day';
-    if (h >= 18 && h < 23) return 'evening';
-    return 'night';
-  }
-  const PART_NAME = { morning: 'Утро', day: 'День', evening: 'Вечер', night: 'Ночь' };
-
   function addCoins(n) { S.coins += n; }
   function addXp(n) {
     S.xp += n;
-    let ups = [];
     while (S.xp >= xpNeed(S.level)) {
       S.xp -= xpNeed(S.level);
       S.level++;
-      ups.push(S.level);
-      const newPlants = PLANTS.filter((p) => p.level === S.level).map((p) => p.emoji + ' ' + p.name);
-      toast(`⭐ Уровень ${S.level}!` + (newPlants.length ? ' Открыто: ' + newPlants.join(', ') : ''));
+      const np = PLANTS.filter((p) => p.level === S.level).map((p) => plantIcon(p.id) + ' ' + esc(p.name));
+      toast(`⭐ Уровень ${S.level}!` + (np.length ? ' Открыто: ' + np.join(', ') : ''));
       haptic('ok');
     }
-    return ups;
   }
 
   function availablePotions() {
@@ -220,12 +438,11 @@
       Object.keys(p.recipe).every((id) => P[id].level <= S.level));
   }
   function makeOrder(forceId) {
-    const avail = availablePotions();
     let pot;
     if (forceId) pot = POT[forceId];
     else {
       const bag = [];
-      avail.forEach((p) => { for (let i = 0; i < 1 + p.tier; i++) bag.push(p); });
+      availablePotions().forEach((p) => { for (let i = 0; i < 1 + p.tier; i++) bag.push(p); });
       pot = pick(bag);
     }
     const vis = pick(VISITORS.filter((v) => v.min <= S.level));
@@ -240,40 +457,80 @@
     return rnd(base[0], base[1]) * 1000;
   }
 
-  function spawnVisit(first) {
-    const order = makeOrder(first ? 'p_wind' : null);
-    const v = VIS[order.visitor];
-    const text = pick(ASK).replace('{p}', POT[order.potion].name);
-    S.orders.push(order);
-    ui.cur = { visitor: v, title: v.name, text, until: now() + 4800 };
+  // Клиент подходит к окну, звенит в колокольчик и встаёт в очередь
+  function arrive(first) {
+    S.queue.push(makeOrder(first ? 'p_wind' : null));
+    ui.ring = now() + 3000;
+    ringBell();
     haptic();
   }
-  function tryDeliver() {
-    const o = S.orders.find((x) => (S.potions[x.potion] || 0) > 0);
-    if (!o) return false;
+
+  // Отдать готовое зелье с полки по заказу
+  function giveOrder(id) {
+    const o = S.orders.find((x) => x.id === id);
+    if (!o) return;
+    if (!(S.potions[o.potion] > 0)) { toast(`Нет зелья «${esc(POT[o.potion].name)}» — свари его в котле`); haptic('bad'); return; }
     S.potions[o.potion]--;
     if (!S.potions[o.potion]) delete S.potions[o.potion];
-    S.orders = S.orders.filter((x) => x.id !== o.id);
+    S.orders = S.orders.filter((x) => x.id !== id);
     addCoins(o.reward);
     S.served++;
     const v = VIS[o.visitor];
     ui.cur = { visitor: v, title: v.name, text: pick(THANKS), coins: o.reward, until: now() + 3800 };
+    ui.sel = null;
+    coinSound(); haptic('ok');
     addXp(o.xp);
-    haptic('ok');
-    return true;
+    save(); render();
   }
 
   /* --- действия --- */
   const A = {};
 
-  A.nav = (el) => { ui.screen = el.dataset.id; ui.status = null; closeModal(); render(); };
+  A.nav = (el) => { ui.screen = el.dataset.id; closeModal(); render(); };
+
+  // колокольчик: принять заказ у первого клиента в очереди
+  A.bell = () => {
+    if (!S.queue.length) return;
+    if (S.orders.length >= maxOrders()) { toast('📜 Слишком много заказов! Сначала выполни текущие.'); haptic('bad'); return; }
+    const o = S.queue.shift();
+    S.orders.push(o);
+    const v = VIS[o.visitor];
+    ui.cur = { visitor: v, title: v.name, text: pick(ASK).replace('{p}', POT[o.potion].name), until: now() + 4800 };
+    haptic('ok'); save(); render();
+  };
+
+  // полка выдачи: выбрать зелье, затем бумажку (или наоборот)
+  A.pickPotion = (el) => {
+    const id = el.dataset.id;
+    if (!(S.potions[id] > 0)) return;
+    if (ui.sel && ui.sel.kind === 'order') {
+      const o = S.orders.find((x) => x.id === ui.sel.id);
+      if (o && o.potion === id) return giveOrder(o.id);
+      toast(`Этому клиенту нужно другое зелье: ${potionIcon(o.potion)} ${esc(POT[o.potion].name)}`); haptic('bad'); return;
+    }
+    ui.sel = ui.sel && ui.sel.kind === 'potion' && ui.sel.id === id ? null : { kind: 'potion', id };
+    haptic(); render();
+  };
+  A.pickOrder = (el) => {
+    const o = S.orders.find((x) => x.id === el.dataset.id);
+    if (!o) return;
+    if (ui.sel && ui.sel.kind === 'potion') {
+      if (ui.sel.id === o.potion) return giveOrder(o.id);
+      toast(`Этот заказ просит: ${potionIcon(o.potion)} ${esc(POT[o.potion].name)}`); haptic('bad'); return;
+    }
+    if (ui.sel && ui.sel.kind === 'order' && ui.sel.id === o.id) { ui.sel = null; render(); return; }
+    ui.sel = { kind: 'order', id: o.id };
+    if (!(S.potions[o.potion] > 0)) toast(`Нужно: ${potionIcon(o.potion)} ${esc(POT[o.potion].name)}. Зелья пока нет — свари его в котле`);
+    haptic(); render();
+  };
+  A.giveOrder = (el) => { closeModal(); giveOrder(el.dataset.id); };
 
   // сад
   A.plot = (el) => {
     const i = +el.dataset.i, pl = S.plots[i];
     if (!pl) return openSeeds(i);
     if (pl.ready <= now()) return harvest(i);
-    toast(`${P[pl.p].emoji} ${P[pl.p].name}: ещё ${fmt(pl.ready - now())}`);
+    toast(`${plantIcon(pl.p)} ${esc(P[pl.p].name)}: ещё ${fmt(pl.ready - now())}`);
   };
   A.plant = (el) => {
     const i = +el.dataset.i, p = P[el.dataset.id];
@@ -284,11 +541,10 @@
   };
   function harvest(i) {
     const pl = S.plots[i]; if (!pl) return;
-    const n = 1 + (Math.random() < 0.35 ? 1 : 0);
-    S.inv[pl.p] = (S.inv[pl.p] || 0) + n;
+    S.inv[pl.p] = (S.inv[pl.p] || 0) + 1;
     S.plots[i] = null;
     addXp(2);
-    toast(`${P[pl.p].emoji} +${n} ${P[pl.p].name}`);
+    toast(`${plantIcon(pl.p)} +1 ${esc(P[pl.p].name)}`);
     haptic('ok'); save(); render();
   }
 
@@ -331,7 +587,7 @@
     S.potions[p.id] = (S.potions[p.id] || 0) + 1;
     c.brewing = null;
     addXp(3 + p.tier * 3);
-    toast(`${p.emoji} Готово: ${p.name}`);
+    toast(`${potionIcon(p.id)} ${esc(p.name)} — лежит на полке в Хижине`);
     haptic('ok'); save(); render();
   };
 
@@ -363,6 +619,17 @@
     haptic('ok'); toast('⚗️ Второй котёл установлен!'); save(); render();
   };
 
+  // профиль
+  A.rename = () => openName(false);
+  A.nameFromTg = () => { const inp = $('#name-input'); if (inp) inp.value = defaultName(); };
+  A.saveName = () => {
+    const inp = $('#name-input');
+    S.name = cleanName(inp ? inp.value : '') || defaultName();
+    S.named = true;
+    closeModal(); save(true); render();
+    if (!S.intro) setTimeout(openIntro, 300);
+  };
+
   // прочее
   A.orders = () => openOrders();
   A.recipes = () => openRecipes();
@@ -379,9 +646,10 @@
   const elScreen = $('#screen'), elTop = $('#topbar'), elNav = $('#nav');
   const modalRoot = $('#modal-root'), toastRoot = $('#toast-root');
 
+  // msg — html (все подставляемые имена экранируются через esc())
   function toast(msg) {
     const t = document.createElement('div');
-    t.className = 'toast'; t.textContent = msg;
+    t.className = 'toast'; t.innerHTML = msg;
     toastRoot.appendChild(t);
     setTimeout(() => t.remove(), 2700);
   }
@@ -391,8 +659,9 @@
     elTop.innerHTML = `
       <div class="chip coins">🪙 <span>${num(S.coins)}</span></div>
       <div class="lvl">
-        <div class="row"><span>Ур. ${S.level}</span><span>${S.xp}/${need}</span></div>
+        <div class="row"><span><span class="pname" data-act="rename" title="Сменить имя">${esc(S.name)}</span> · Ур. ${S.level}</span><span>${S.xp}/${need}</span></div>
         <div class="xpbar"><i style="width:${Math.min(100, S.xp / need * 100)}%"></i></div>
+        ${S.queue.length ? `<button class="btn bell ${ui.ring > now() ? 'ring' : ''}" data-act="bell">🔔 Принять<span class="badge">${S.queue.length}</span></button>` : ''}
       </div>
       <button class="btn icon-btn" data-act="music" title="Музыка" ${musicBroken ? 'style="display:none"' : ''}>${S.music ? '🔊' : '🔇'}</button>`;
   }
@@ -402,46 +671,58 @@
       `<button class="btn nav-btn ${ui.screen === id ? 'active' : ''}" data-act="nav" data-id="${id}"><b>${ic}</b>${nm}</button>`).join('');
   }
 
-  function visitorImg(v) {
-    return `<img src="assets/visitors/${v.id}.png" alt="" onerror="this.outerHTML='${v.emoji}'">`;
-  }
-
-  // Иконки зелий и растений: если PNG по ID найден — показываем его,
-  // если файла нет или он не загрузился — автоматически возвращаем эмодзи.
-  function assetImg(folder, item, size = 36) {
-    return `<img class="asset-icon" src="assets/${folder}/${item.id}.png" alt=""
-      style="width:${size}px;height:${size}px;object-fit:contain;vertical-align:middle;display:inline-block"
-      onerror="this.outerHTML='${item.emoji}'">`;
-  }
-  const potionImg = (p, size = 36) => assetImg('potions', p, size);
-  const plantImg = (p, size = 36) => assetImg('plants', p, size);
-
   function hutHtml() {
-    const part = hourPart();
     const cur = ui.cur && ui.cur.until > now() ? ui.cur : null;
+    const waiting = !cur && S.queue.length ? VIS[S.queue[0].visitor] : null;
+    const shown = cur ? cur.visitor : waiting;
+    const key = shown ? shown.id + (cur ? ':c' : ':w') : '';
+    const anim = key !== ui.lastShown; ui.lastShown = key;
+    const behind = S.queue.slice(cur ? 0 : 1).map((o) => `<span>${visitorIcon(o.visitor)}</span>`).join('');
+
+    const selPotion = ui.sel && ui.sel.kind === 'potion' ? ui.sel.id : null;
+    const selOrder = ui.sel && ui.sel.kind === 'order' ? S.orders.find((x) => x.id === ui.sel.id) : null;
+
     const papers = S.orders.map((o) => {
-      const p = POT[o.potion];
-      const have = (S.potions[o.potion] || 0) > 0;
-      return `<div class="paper ${have ? 'ready' : ''}" data-act="orders">
-        <span class="pe">${potionImg(p, 30)}</span>${esc(p.name)}<span class="pr">🪙 ${o.reward}</span></div>`;
+      const have = S.potions[o.potion] > 0;
+      const cls = [have ? 'ready' : '', selOrder && selOrder.id === o.id ? 'sel' : '', selPotion === o.potion ? 'match' : ''].join(' ');
+      return `<div class="paper ${cls}" data-act="pickOrder" data-id="${o.id}">
+        <span class="pe">${potionIcon(o.potion)}</span>${esc(POT[o.potion].name)}<span class="pr">🪙 ${o.reward}</span></div>`;
     }).join('');
-    const shelf = Object.entries(S.potions).map(([id, n]) => `<span title="${esc(POT[id].name)}">${potionImg(POT[id], 28)}<small style="font-size:11px">×${n}</small></span>`).join('') || '<span style="opacity:.35;font-size:13px;align-self:center">полка пуста</span>';
-    const cnt = S.orders.length;
+
+    const shelfItems = Object.entries(S.potions).filter(([, n]) => n > 0).map(([id, n]) =>
+      `<button class="sitem ${selPotion === id ? 'sel' : ''} ${selOrder && selOrder.potion === id ? 'match' : ''}" data-act="pickPotion" data-id="${id}" title="${esc(POT[id].name)}">${potionIcon(id)}<small>×${n}</small></button>`).join('');
+    let help = 'Свари зелье в котле — оно появится на этой полке';
+    if (selPotion) help = `Выбрано: ${POT[selPotion].name}. Теперь нажми на бумажку с этим заказом`;
+    else if (selOrder) help = `Заказ: ${POT[selOrder.potion].name}. Выбери это зелье на полке`;
+    else if (shelfItems) help = 'Нажми на зелье, затем на бумажку с заказом';
+
+    const R = winRect(), mode = WIN ? (WIN.hole ? 'hole' : 'opaque') : 'none';
+    const pos = (r) => `left:${r.x}%;top:${r.y}%;width:${r.w}%;height:${r.h}%`;
+    const bubble = cur
+      ? `<b>${esc(cur.title)}</b>${esc(cur.text)}${cur.coins ? ` <b style="display:inline;font-family:inherit;color:#6a4a10">+${cur.coins} 🪙</b>` : ''}`
+      : waiting ? `<b>${esc(waiting.name)}</b>🔔 Динь-динь! Есть дело…` : '';
+
     return `
     <div class="hut">
-      <div class="window">
-        <div class="view sky-${part}">
-          <div class="stars"></div><div class="orb"></div><div class="hills"></div><div class="trees"></div>
-          <div class="visitor ${cur ? 'in' : ''}">${cur ? visitorImg(cur.visitor) : ''}</div>
+      <div class="stage m-${mode}">
+        <div class="stage-bg"></div>
+        ${WIN ? `<img class="stage-img" src="${WIN.url}" alt="" draggable="false">` : ''}
+        <div class="sky" style="${pos(R)}">
+          <div class="stars"></div><div class="orb sun"></div><div class="orb moon"></div><div class="hills"></div>
+          <div class="visitor ${shown ? 'in' : ''} ${shown && anim ? 'anim' : ''}">${shown ? visitorIcon(shown.id) : ''}</div>
+          ${behind ? `<div class="queue-row" title="В очереди">${behind}</div>` : ''}
         </div>
-        <div class="bubble ${cur ? 'show' : ''}">${cur ? `<b>${esc(cur.title)}</b>${esc(cur.text)}${cur.coins ? ` <b style="display:inline;color:#6a4a10">+${cur.coins} 🪙</b>` : ''}` : ''}</div>
-        <div class="glass"></div>
+        <div class="win-frame" style="${pos(R)}"></div>
+        <div class="tint"></div>
+        <div class="bubble ${shown ? 'show' : ''}" style="left:${R.x + 3}%;top:${R.y + 2}%;width:${Math.max(30, R.w - 6)}%">${bubble}</div>
+        <div class="papers" style="left:${R.x}%;top:${R.y + R.h + 1.5}%;width:${R.w}%">${papers}</div>
       </div>
-      <div class="papers">${papers}</div>
-      <div class="candle" style="left:5%">🕯️</div><div class="candle" style="right:5%">🕯️</div>
-      <div class="shelf">${shelf}</div>
-      <div class="hut-hint">${PART_NAME[part]} · ${cnt ? 'нажми на бумажку' : 'ждём гостей…'}</div>
-      <button class="btn orders-btn" data-act="orders">📜 Заказы<span class="badge">${cnt}</span></button>
+      <div class="hut-hint"><span class="hut-part">${PART_NAME[hourPart()]}</span> · ${S.queue.length ? 'жми 🔔' : S.orders.length ? 'заказы на раме' : 'ждём гостей…'}</div>
+      <button class="btn orders-btn" data-act="orders">📜 Заказы<span class="badge">${S.orders.length}</span></button>
+      <div class="shelf">
+        <div class="shelf-title">${esc(help)}</div>
+        <div class="shelf-row">${shelfItems || '<span class="shelf-empty">полка пуста</span>'}</div>
+      </div>
     </div>`;
   }
 
@@ -449,16 +730,16 @@
     const cells = S.plots.map((pl, i) => {
       if (!pl) return `<button class="plot empty" data-act="plot" data-i="${i}"><span class="pi">＋</span><span class="pt">посадить</span></button>`;
       const p = P[pl.p], ready = pl.ready <= now();
-      if (ready) return `<button class="plot ready" data-act="plot" data-i="${i}"><span class="pi">${plantImg(p, 38)}</span><span class="pt">Собрать!</span></button>`;
+      if (ready) return `<button class="plot ready" data-act="plot" data-i="${i}"><span class="pi">${plantIcon(p.id)}</span><span class="pt">Собрать!</span></button>`;
       const total = p.grow * 1000;
-      return `<button class="plot growing" data-act="plot" data-i="${i}"><span class="pi">${plantImg(p, 38)}</span>
+      return `<button class="plot growing" data-act="plot" data-i="${i}"><span class="pi">${plantIcon(p.id)}</span>
         <div class="pbar"><i data-bar data-from="${pl.ready - total}" data-to="${pl.ready}"></i></div>
         <span class="pt" data-t="${pl.ready}">${fmt(pl.ready - now())}</span></button>`;
     }).join('');
     return `<div class="garden screen-pad">
       <h2 class="screen-title">Сад теней</h2>
       <div class="plots">${cells}</div>
-      <div class="parch muted">Растения растут в реальном времени, даже когда ты ушёл. Иногда урожай даёт двойную порцию.${S.plots.length < MAX_PLOTS ? ' Новые грядки — в Лавке.' : ''}</div>
+      <div class="parch muted">Растения растут в реальном времени, даже когда ты ушёл. В сумке они появляются только после сбора урожая.${S.plots.length < MAX_PLOTS ? ' Новые грядки — в Лавке.' : ''}</div>
     </div>`;
   }
 
@@ -466,32 +747,31 @@
     const c = cauldron();
     const tabs = S.cauldrons.length > 1 ? `<div class="tabs">${S.cauldrons.map((_, i) =>
       `<button class="btn small ${i === ui.cauldron ? 'gold' : ''}" data-act="cauldronTab" data-i="${i}">Котёл ${i + 1}</button>`).join('')}</div>` : '';
-    const stock = Object.entries(S.potions).map(([id, n]) => `${potionImg(POT[id], 26)} ${esc(POT[id].name)} ×${n}`).join(' · ');
+    const stock = Object.entries(S.potions).map(([id, n]) => `${potionIcon(id)} ${esc(POT[id].name)} ×${n}`).join(' · ');
 
     let body = '';
     if (c.brewing) {
       const p = POT[c.brewing.potion], total = brewTime(p.brew);
       const done = c.brewing.ready <= now();
       body = `
-        <div class="status ok">${potionImg(p, 30)} Варится: <b>${esc(p.name)}</b></div>
+        <div class="status ok">${potionIcon(p.id)} Варится: <b>${esc(p.name)}</b></div>
         ${done ? '' : `<div class="pbar" style="margin:0 auto 6px;width:70%"><i data-bar data-from="${c.brewing.ready - total}" data-to="${c.brewing.ready}"></i></div>
         <div class="status" data-t="${c.brewing.ready}">${fmt(c.brewing.ready - now())}</div>`}
-        <button class="btn gold wide ${done ? '' : 'off'}" data-act="collect">${done ? '🧪 Забрать зелье' : '⏳ Варится…'}</button>`;
+        <button class="btn gold wide ${done ? '' : 'off'}" data-act="collect">${done ? '🧪 Забрать зелье на полку' : '⏳ Варится…'}</button>`;
     } else {
       const total = vatCount(c);
-      const slots = Array.from({ length: VAT_MAX }, (_, i) => {
-        const flat = Object.entries(c.vat).flatMap(([id, n]) => Array(n).fill(id));
-        return flat[i] ? `<div class="slot full">${plantImg(P[flat[i]], 28)}</div>` : '<div class="slot"></div>';
-      }).join('');
+      const flat = Object.entries(c.vat).flatMap(([id, n]) => Array(n).fill(id));
+      const slots = Array.from({ length: VAT_MAX }, (_, i) =>
+        flat[i] ? `<div class="slot full">${plantIcon(flat[i])}</div>` : '<div class="slot"></div>').join('');
       const m = matchRecipe(c.vat);
       let st = 'Положи ингредиенты в котёл', cls = '';
       if (total) {
-        if (m && m.tier <= S.up.mastery) { st = `Получится: ${potionImg(m, 28)} ${esc(m.name)}`; cls = 'ok'; }
+        if (m && m.tier <= S.up.mastery) { st = `Получится: ${potionIcon(m.id)} ${esc(m.name)}`; cls = 'ok'; }
         else if (m) { st = `Нужно Мастерство ${m.tier} (Лавка)`; cls = 'bad'; }
         else { st = 'Эти ингредиенты не складываются в зелье'; cls = 'bad'; }
       }
       const invBtns = Object.entries(S.inv).filter(([, n]) => n > 0).map(([id, n]) =>
-        `<button class="btn" data-act="addvat" data-id="${id}"><span>${plantImg(P[id], 28)}</span>${esc(P[id].name)} ×${n}</button>`).join('')
+        `<button class="btn" data-act="addvat" data-id="${id}"><span>${plantIcon(id)}</span>${esc(P[id].name)} ×${n}</button>`).join('')
         || '<div class="muted" style="padding:8px;text-align:center">Нет ингредиентов — вырасти их в Саду или купи в Лавке</div>';
       const ok = m && m.tier <= S.up.mastery;
       body = `
@@ -509,12 +789,13 @@
       <h2 class="screen-title">Алхимический котёл</h2>
       ${tabs}
       <div class="cauldron ${c.brewing ? 'busy' : ''}">
+        ${c.brewing ? `<div class="brew-ico">${potionIcon(c.brewing.potion)}</div>` : ''}
         <div class="bubbles">${c.brewing ? '◦ ○ ◦' : ''}</div>
         <div class="pot"></div><div class="rim"></div><div class="brew"></div><div class="fire">🔥</div>
       </div>
       ${body}
       <button class="btn wide" style="margin-top:12px" data-act="recipes">📖 Книга рецептов</button>
-      <div class="parch muted">${stock ? 'Готовые зелья: ' + stock : 'Готовых зелий пока нет. Клиенты заберут зелье сами, как только оно появится на полке.'}</div>
+      <div class="parch muted">${stock ? 'На полке в Хижине: ' + stock : 'Готовые зелья появляются на полке в Хижине — оттуда ты отдаёшь их клиентам.'}</div>
     </div>`;
   }
 
@@ -538,7 +819,7 @@
     const ings = PLANTS.map((p) => {
       if (p.level > S.level) return `<div class="parch item" style="opacity:.5"><div class="ico">🔒</div><div class="meta"><b>???</b><small>Откроется на уровне ${p.level}</small></div></div>`;
       const pr = ingPrice(p.id);
-      return `<div class="parch item"><div class="ico">${plantImg(p, 42)}</div><div class="meta"><b>${esc(p.name)}</b>
+      return `<div class="parch item"><div class="ico">${plantIcon(p.id)}</div><div class="meta"><b>${esc(p.name)}</b>
         <small>${esc(p.desc)} В запасе: ${S.inv[p.id] || 0}</small></div>
         <button class="btn small ${S.coins >= pr ? '' : 'off'}" data-act="buyIng" data-id="${p.id}">🪙 ${pr}</button></div>`;
     }).join('');
@@ -559,6 +840,8 @@
     const keep = elScreen.scrollTop;
     elScreen.innerHTML = html;
     elScreen.scrollTop = keep;
+    elScreen.classList.toggle('with-bell', ui.screen !== 'hut' && S.queue.length > 0); // место под колокольчик
+    if (ui.screen === 'hut') { layoutStage(); applySky(); }
     tick(true);
   }
 
@@ -566,30 +849,28 @@
   function openModal(html) {
     modalRoot.innerHTML = `<div class="modal-back" data-act="backdrop"><div class="modal">${html}</div></div>`;
   }
-  function closeModal() { modalRoot.innerHTML = ''; }
+  function closeModal() { modalRoot.innerHTML = ''; ui.lockModal = false; }
 
   function openSeeds(i) {
     const rows = PLANTS.map((p) => {
-      const locked = p.level > S.level;
-      if (locked) return `<div class="parch item" style="opacity:.5"><div class="ico">🔒</div><div class="meta"><b>???</b><small>Откроется на уровне ${p.level}</small></div></div>`;
+      if (p.level > S.level) return `<div class="parch item" style="opacity:.5"><div class="ico">🔒</div><div class="meta"><b>???</b><small>Откроется на уровне ${p.level}</small></div></div>`;
       const can = S.coins >= p.seed;
-      return `<div class="parch item"><div class="ico">${plantImg(p, 42)}</div><div class="meta"><b>${esc(p.name)}</b>
+      return `<div class="parch item"><div class="ico">${plantIcon(p.id)}</div><div class="meta"><b>${esc(p.name)}</b>
         <small>Растёт ${fmt(p.grow * 1000)} · ${esc(p.desc)}</small></div>
         <button class="btn small green ${can ? '' : 'off'}" data-act="plant" data-i="${i}" data-id="${p.id}">🪙 ${p.seed}</button></div>`;
     }).join('');
     openModal(`<h3>Что посадить?</h3>${rows}<button class="btn wide" data-act="close">Закрыть</button>`);
   }
 
-  function recipeLine(p) {
-    return Object.entries(p.recipe).map(([id, n]) => `${plantImg(P[id], 22)}×${n}`).join(' + ');
-  }
+  const recipeLine = (p) => Object.entries(p.recipe).map(([id, n]) => `${plantIcon(id)}×${n}`).join(' + ');
+
   function openOrders() {
     const rows = S.orders.map((o) => {
-      const p = POT[o.potion], v = VIS[o.visitor], have = (S.potions[o.potion] || 0) > 0;
-      return `<div class="parch item"><div class="ico">${potionImg(p, 42)}</div><div class="meta"><b>${esc(p.name)}</b>
-        <small>${v.emoji} ${esc(v.name)} · ${recipeLine(p)}</small>
-        <small>${have ? '✅ Зелье готово — гость скоро заберёт' : `Варка: ${fmt(brewTime(p.brew))}`}</small></div>
-        <div class="cost">🪙 ${o.reward}</div></div>`;
+      const p = POT[o.potion], v = VIS[o.visitor], have = S.potions[o.potion] > 0;
+      return `<div class="parch item"><div class="ico">${potionIcon(p.id)}</div><div class="meta"><b>${esc(p.name)}</b>
+        <small>${icon('visitors', v.id)} ${esc(v.name)} · ${recipeLine(p)}</small>
+        <small>${have ? '✅ Зелье на полке' : `Варка: ${fmt(brewTime(p.brew))}`}</small></div>
+        <div>${have ? `<button class="btn small green" data-act="giveOrder" data-id="${o.id}">Отдать</button>` : ''}<div class="cost" style="text-align:right">🪙 ${o.reward}</div></div></div>`;
     }).join('') || '<div class="parch" style="text-align:center">Заказов нет. Подожди гостей у окна.</div>';
     openModal(`<h3>Заказы</h3>${rows}<button class="btn wide" data-act="close">Закрыть</button>`);
   }
@@ -597,26 +878,34 @@
     const rows = POTIONS.map((p) => {
       if (p.tier > S.up.mastery) return `<div class="parch item" style="opacity:.55"><div class="ico">🔒</div><div class="meta"><b>${esc(p.name)}</b>
         <small>Нужно Мастерство ${p.tier}</small></div></div>`;
-      return `<div class="parch item"><div class="ico">${potionImg(p, 42)}</div><div class="meta"><b>${esc(p.name)}</b>
+      return `<div class="parch item"><div class="ico">${potionIcon(p.id)}</div><div class="meta"><b>${esc(p.name)}</b>
         <small>${recipeLine(p)} · варка ${fmt(brewTime(p.brew))}</small><small><i>${esc(p.desc)}</i></small></div>
         <div class="cost">🪙 ${p.price}</div></div>`;
     }).join('');
     openModal(`<h3>Книга рецептов</h3>${rows}<button class="btn wide" data-act="close">Закрыть</button>`);
   }
+  function openName(first) {
+    ui.lockModal = !!first;
+    openModal(`<h3>${first ? 'Как тебя зовут, алхимик?' : 'Сменить имя'}</h3>
+      <div class="parch">Под этим именем тебя будут знать гости лавки. Прогресс у каждого игрока свой.
+        <input id="name-input" class="name-input" maxlength="${MAX_NAME}" value="${esc(S.name)}" autocomplete="off" placeholder="Твоё имя">
+        ${tgUser ? `<button class="btn small wide" data-act="nameFromTg">Взять из Telegram: ${esc(defaultName())}</button>` : ''}</div>
+      <button class="btn gold wide" data-act="saveName">Подтвердить</button>
+      ${first ? '' : '<button class="btn wide" data-act="close">Отмена</button>'}`);
+  }
   function openIntro() {
-    openModal(`<h3>Добро пожаловать в Elix</h3>
-      <div class="parch">Ты — хозяин хижины алхимика на краю проклятого леса. Гости стучатся в окно и оставляют заказы.<br><br>
-      1. 🌿 <b>Сад</b> — посади ингредиенты и подожди (время настоящее).<br>
-      2. ⚗️ <b>Котёл</b> — сложи ингредиенты по рецепту и вари зелье.<br>
-      3. 🏚️ <b>Хижина</b> — готовое зелье заберёт гость и заплатит монетами.<br>
+    openModal(`<h3>Добро пожаловать, ${esc(S.name)}</h3>
+      <div class="parch">Ты — хозяин хижины алхимика на краю проклятого леса. Гости подходят к окну и звонят в колокольчик. Нажми 🔔 сверху — заказ примут, а он повиснет бумажкой на раме. Если гостей много, они ждут в очереди.<br><br>
+      1. 🌿 <b>Сад</b> — посади ингредиенты и подожди (время настоящее). Пока они не выросли, в сумке их нет.<br>
+      2. ⚗️ <b>Котёл</b> — сложи ингредиенты по рецепту и вари зелье. Готовое попадает на полку в Хижине.<br>
+      3. 🏚️ <b>Хижина</b> — нажми на зелье на полке, затем на бумажку с этим заказом — и клиент заплатит.<br>
       4. 🪙 <b>Лавка</b> — улучшай скорость, мастерство и грядки.<br><br>
-      Первый заказ — Эликсир Рваного Ветра. Ингредиенты уже в сумке!</div>
+      Первый гость уже ждёт у окна — нажми 🔔. Ему нужен Эликсир Рваного Ветра. Чтобы его сварить, нужны 2 корня шиповника и 1 мох — купи семена в Саду.</div>
       <button class="btn gold wide" data-act="close">Начать</button>`);
     S.intro = true; save();
   }
 
   /* ---------- периодическое обновление ---------- */
-  let doneFlags = new Set();
   function tick(initial) {
     if (!S) return;
     const t = now();
@@ -635,16 +924,15 @@
 
     if (initial) return;
 
+    if (ui.screen === 'hut') applySky();
+
     // гость ушёл
     if (ui.cur && ui.cur.until <= t) { ui.cur = null; if (ui.screen === 'hut') needRender = true; }
 
-    // доставка / новые гости
-    if (!ui.cur) {
-      if (tryDeliver()) { needRender = true; save(); }
-      else if (t >= S.nextVisit) {
-        if (S.orders.length < maxOrders()) { spawnVisit(false); needRender = true; save(); }
-        S.nextVisit = t + (S.orders.length < maxOrders() ? nextVisitDelay() : 15000);
-      }
+    // новые клиенты подходят к окну и встают в очередь (заказ сам не принимается)
+    if (t >= S.nextVisit) {
+      if (S.queue.length < MAX_QUEUE) { arrive(false); needRender = true; save(); S.nextVisit = t + nextVisitDelay(); }
+      else S.nextVisit = t + 15000;
     }
     if (needRender) render();
   }
@@ -654,17 +942,53 @@
     const el = e.target.closest('[data-act]');
     if (!el) return;
     const act = el.dataset.act;
-    if (act === 'backdrop') { if (e.target === el) closeModal(); return; }
+    if (act === 'backdrop') { if (e.target === el && !ui.lockModal) closeModal(); return; }
     if (A[act]) { startMusic(); A[act](el); }
   });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target && e.target.id === 'name-input') A.saveName();
+  });
+  window.addEventListener('resize', layoutStage);
+  try { if (TG && TG.onEvent) TG.onEvent('viewportChanged', layoutStage); } catch (e) {}
+
+  /* ---------- звуки (синтез, без файлов) ---------- */
+  let actx = null;
+  function tone(freqs, off, len, vol, type) {
+    const t = actx.currentTime + off;
+    freqs.forEach((f, i) => {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(vol / (i + 1), t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g); g.connect(actx.destination);
+      o.start(t); o.stop(t + len + 0.05);
+    });
+  }
+  function audio() {
+    if (!S || !S.music) return false;
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === 'suspended') actx.resume();
+      return true;
+    } catch (e) { return false; }
+  }
+  function ringBell() { if (audio()) { try { tone([660, 1822, 3564], 0, 1.2, 0.2); tone([660, 1822, 3564], 0.32, 1.2, 0.2); } catch (e) {} } }
+  function coinSound() { if (audio()) { try { tone([1318], 0, 0.25, 0.15, 'square'); tone([1760], 0.09, 0.4, 0.15, 'square'); } catch (e) {} } }
 
   /* ==========================================================
      МУЗЫКА
      ========================================================== */
   const bgm = $('#bgm');
-  let musicBroken = false;
-  bgm.volume = 0.22; // приглушённо
+  let musicBroken = true; // станет false, когда файл найден
+  bgm.volume = 0.22;      // приглушённо
   bgm.addEventListener('error', () => { musicBroken = true; if (S) renderTop(); });
+  async function findMusic() {
+    for (const e of ['mp3', 'ogg', 'm4a', 'wav', 'opus', 'aac', 'flac', 'MP3']) {
+      const u = 'assets/music.' + e;
+      try { const r = await fetch(u, { method: 'HEAD' }); if (r.ok) { bgm.src = u; musicBroken = false; return; } } catch (err) {}
+    }
+  }
   function startMusic() {
     if (!S || !S.music || musicBroken || !bgm.paused) return;
     const p = bgm.play(); if (p && p.catch) p.catch(() => {});
@@ -681,28 +1005,42 @@
   async function boot() {
     tgInit();
     const fill = $('#loader-fill'), hint = $('#loader-hint'), loader = $('#loader');
+    const logo = $('#loader-logo'), title = $('#loader-title');
     let prog = 0;
     const bump = (v) => { prog = Math.max(prog, v); fill.style.width = prog + '%'; };
     const crawl = setInterval(() => bump(Math.min(90, prog + 4)), 150);
 
     const t0 = now();
-    const img = new Promise((r) => { const i = new Image(); i.onload = i.onerror = r; i.src = 'assets/hijina.jpeg'; });
+    // всё ищется в любом формате: logo.*, hijina.*, window.*, спрайты, музыка
+    const logoP = findImage('assets/logo').then((u) => {
+      if (u) { logo.src = u; logo.hidden = false; title.hidden = true; } else title.hidden = false;
+    });
+    const bgP = findImage('assets/hijina').then((u) => {
+      if (u) loader.style.background =
+        `linear-gradient(rgba(0,0,0,.30),rgba(0,0,0,.62)), url("${u}") center/cover no-repeat, radial-gradient(circle at 50% 30%,#2e1c3a,#0d0a10 70%)`;
+    });
+    const winP = findImage('assets/window').then((u) => (u ? analyzeWindow(u) : null)).then((w) => { WIN = w; });
+    const spritesP = loadSprites();
+    const musicP = findMusic();
     const fonts = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
-    const timeout = new Promise((r) => setTimeout(r, 4000));
+    const all = Promise.all([logoP, bgP, winP, spritesP, musicP, fonts]);
+    const timeout = new Promise((r) => setTimeout(r, 4500));
 
     S = await loadState();
-    await Promise.race([Promise.all([img, fonts]), timeout]);
+    await Promise.race([all, timeout]);
+    if (logo.hidden && title.hidden) title.hidden = false;
+    all.then(() => { if (S) render(); }); // если что-то подгрузилось позже — перерисуем
     const wait = Math.max(0, 1800 - (now() - t0));
     await new Promise((r) => setTimeout(r, wait));
 
     clearInterval(crawl); bump(100);
 
-    // «Пока тебя не было»: гости оставили записки
+    // «Пока тебя не было»: у окна собрались гости
     const away = now() - (S.savedAt || now());
     if (S.intro && away > 60000) {
       const n = Math.min(2, Math.floor(away / 90000));
-      for (let i = 0; i < n && S.orders.length < maxOrders(); i++) S.orders.push(makeOrder());
-      if (n) setTimeout(() => toast('📜 Пока тебя не было, гости оставили заказы'), 1200);
+      for (let i = 0; i < n && S.queue.length < MAX_QUEUE; i++) S.queue.push(makeOrder());
+      if (n) setTimeout(() => toast('🔔 Пока тебя не было, у окна собрались гости'), 1200);
     }
     if (S.nextVisit < now()) S.nextVisit = now() + 3000;
 
@@ -715,11 +1053,13 @@
       loader.classList.add('hide');
       setTimeout(() => loader.remove(), 800);
       startMusic();
-      if (!S.intro) {
-        spawnVisit(true); render();
+      if (!S.intro && !S.queue.length && !S.orders.length) {
+        arrive(true);
         S.nextVisit = now() + nextVisitDelay() * 1.5;
-        setTimeout(openIntro, 500);
       }
+      render();
+      if (!S.named) setTimeout(() => openName(true), 400);
+      else if (!S.intro) setTimeout(openIntro, 500);
     };
     loader.addEventListener('pointerdown', enter);
 
@@ -729,7 +1069,10 @@
   }
 
   // хуки для отладки/тестов
-  window.__ELIX__ = { get S() { return S; }, ui, A, render, tick, POTIONS, PLANTS, matchRecipe, boot };
+  window.__ELIX__ = {
+    get S() { return S; }, get WIN() { return WIN; }, ui, A, IMG, render, tick, applySky, giveOrder,
+    POTIONS, PLANTS, matchRecipe, skyAt, gameHour, boot, KEY,
+  };
 
   boot();
 })();

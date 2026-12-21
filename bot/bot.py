@@ -44,15 +44,18 @@ def play_kb() -> InlineKeyboardMarkup:
 @dp.message(CommandStart())
 @dp.message(Command("play"))
 async def start(message: Message, bot: Bot) -> None:
-    try:
-        await message.answer_photo(
-            photo=f"{WEBAPP_URL}/assets/hijina.jpeg",
-            caption=WELCOME,
-            parse_mode="HTML",
-            reply_markup=play_kb(),
-        )
-    except Exception:
-        await message.answer(WELCOME, parse_mode="HTML", reply_markup=play_kb())
+    for ext in ("jpeg", "jpg", "png", "webp"):
+        try:
+            await message.answer_photo(
+                photo=f"{WEBAPP_URL}/assets/hijina.{ext}",
+                caption=WELCOME,
+                parse_mode="HTML",
+                reply_markup=play_kb(),
+            )
+            return
+        except Exception:
+            continue
+    await message.answer(WELCOME, parse_mode="HTML", reply_markup=play_kb())
 
 
 @dp.message(Command("help"))

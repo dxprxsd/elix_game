@@ -10,7 +10,7 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;600&family=UnifrakturCook:wght@700&family=Underdog&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=UnifrakturCook:wght@700&display=swap" rel="stylesheet">
 
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -28,14 +28,15 @@
   <!-- Экран загрузки: фон assets/hijina.jpeg + название игры -->
   <div id="loader">
     <div class="loader-inner">
-      <h1 class="game-title">Elix</h1>
+      <img id="loader-logo" class="loader-logo" alt="Elix" hidden>
+      <h1 class="game-title" id="loader-title" hidden>Elix</h1>
       <div class="loader-bar"><i id="loader-fill"></i></div>
       <p id="loader-hint">Растим мандрагору во тьме…</p>
     </div>
   </div>
 
-  <!-- Фоновая музыка: положите файл assets/music.mp3 -->
-  <audio id="bgm" loop preload="auto" src="assets/music.mp3"></audio>
+  <!-- Фоновая музыка: положите assets/music.mp3 (или .ogg/.m4a/.wav) — найдётся автоматически -->
+  <audio id="bgm" loop preload="auto"></audio>
 
   <script src="js/game.js"></script>
 </body>
