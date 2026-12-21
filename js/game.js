@@ -714,7 +714,7 @@
         </div>
         <div class="win-frame" style="${pos(R)}"></div>
         <div class="tint"></div>
-        <div class="bubble ${shown ? 'show' : ''}" style="left:${R.x + 3}%;top:${R.y + 2}%;width:${Math.max(30, R.w - 6)}%">${bubble}</div>
+        <div class="bubble ${shown ? 'show' : ''}" style="left:${R.x + 3}%;top:${Math.max(0, R.y - 3)}%;width:${Math.max(30, R.w - 6)}%">${bubble}</div>
         <div class="papers" style="left:${R.x}%;top:${R.y + R.h + 1.5}%;width:${R.w}%">${papers}</div>
       </div>
       <div class="hut-hint"><span class="hut-part">${PART_NAME[hourPart()]}</span> · ${S.queue.length ? 'жми 🔔' : S.orders.length ? 'заказы на раме' : 'ждём гостей…'}</div>
