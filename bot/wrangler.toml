@@ -9,3 +9,11 @@ WEBAPP_URL = "https://YOUR_NAME.github.io/elix"
 # Секреты добавляются командами (в файл их не писать!):
 #   npx wrangler secret put BOT_TOKEN
 #   npx wrangler secret put WEBHOOK_SECRET
+
+# --- База игроков для «Топа» (Cloudflare D1, бесплатно) ---
+# 1) npx wrangler d1 create elix      — команда напечатает database_id
+# 2) впишите его ниже и уберите # в начале строк
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "elix"
+# database_id = "ВСТАВЬТЕ_ID_БАЗЫ"

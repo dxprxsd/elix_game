@@ -129,9 +129,26 @@
   // Если в window.png нет прозрачного «стекла», посетитель рисуется в этом прямоугольнике
   // (числа — проценты от размера картинки: x, y — левый верхний угол, w, h — размер).
   const WINDOW_RECT = { x: 17, y: 6, w: 66, h: 40 };
-  // Сколько реальных минут длятся игровые сутки (день → вечер → ночь → утро). 0 = по часам устройства.
-  const DAY_CYCLE_MIN = 24;
+  // Сколько реальных минут длится игровой день (06:00–20:00) и игровая ночь (20:00–06:00).
+  // Поставьте оба в 0, чтобы время суток шло по часам устройства.
+  const DAY_REAL_MIN = 15;
+  const NIGHT_REAL_MIN = 10;
   const MAX_NAME = 16;
+
+  // Адрес вашего воркера Cloudflare (там живёт база игроков для «Топа»), например:
+  //   const API_URL = 'https://elix-bot.ИМЯ.workers.dev';
+  // Пусто = топ отключён (игра работает как раньше). Подробности — в README.
+  const API_URL = '';
+
+  // Настройки мини-игры «Змейка»
+  const SNAKE = {
+    cols: 15, rows: 15,
+    applePoints: 10,   // очков за яблоко
+    coinChance: 0.4,   // шанс монетки на поле после каждого съеденного яблока
+    coinLife: 9000,    // мс: сколько монетка лежит на поле
+    scoreRate: 0.4,    // монет за каждое очко по итогам игры
+    startMs: 170, minMs: 85, speedUp: 4, // скорость: мс на шаг, предел и ускорение за яблоко
+  };
 
   /* ==========================================================
      ИГРОК, СОСТОЯНИЕ И СОХРАНЕНИЕ
@@ -162,6 +179,7 @@
       nextVisit: now() + 2500,
       savedAt: now(),
       served: 0,
+      snake: { best: 0, games: 0, earned: 0 },
       music: true,
       intro: false,
     };
@@ -174,6 +192,7 @@
     if (!Array.isArray(out.cauldrons) || !out.cauldrons.length) out.cauldrons = d.cauldrons;
     if (!Array.isArray(out.queue)) out.queue = [];
     if (!Array.isArray(out.orders)) out.orders = [];
+    out.snake = Object.assign({ best: 0, games: 0, earned: 0 }, s.snake || {});
     out.name = cleanName(out.name) || defaultName();
     out.v = 3;
     return out;
@@ -318,13 +337,14 @@
   /* ==========================================================
      ДЕНЬ И НОЧЬ: плавная смена по игровому времени
      ========================================================== */
-  const ui = { screen: 'hut', cauldron: 0, cur: null, ring: 0, sel: null, hourOverride: null, lockModal: false, lastShown: '' };
+  const ui = { screen: 'hut', cauldron: 0, cur: null, ring: 0, sel: null, hourOverride: null, lockModal: false, lastShown: '', top: { status: 'idle', rows: [], rank: null, total: 0 } };
 
   function gameHour() {
     if (ui.hourOverride != null) return ui.hourOverride;
-    if (!DAY_CYCLE_MIN) { const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600; }
-    const cyc = DAY_CYCLE_MIN * 60000;
-    return ((now() % cyc) / cyc) * 24;
+    if (!DAY_REAL_MIN && !NIGHT_REAL_MIN) { const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600; }
+    const dayMs = DAY_REAL_MIN * 60000, nightMs = NIGHT_REAL_MIN * 60000;
+    const t = now() % (dayMs + nightMs);
+    return t < dayMs ? 6 + (t / dayMs) * 14 : (20 + ((t - dayMs) / nightMs) * 10) % 24;
   }
   function hourPart() {
     const h = gameHour();
@@ -428,6 +448,7 @@
       S.xp -= xpNeed(S.level);
       S.level++;
       const np = PLANTS.filter((p) => p.level === S.level).map((p) => plantIcon(p.id) + ' ' + esc(p.name));
+      syncSoon();
       toast(`⭐ Уровень ${S.level}!` + (np.length ? ' Открыто: ' + np.join(', ') : ''));
       haptic('ok');
     }
@@ -486,7 +507,13 @@
   /* --- действия --- */
   const A = {};
 
-  A.nav = (el) => { ui.screen = el.dataset.id; closeModal(); render(); };
+  A.nav = (el) => {
+    if (snake && snake.running) snakeFinish(false); // ушёл из змейки — партия засчитывается
+    ui.screen = el.dataset.id; closeModal(); render();
+  };
+  A.goSnake = () => { snake = null; ui.screen = 'snake'; closeModal(); render(); };
+  A.goTop = () => { ui.screen = 'top'; closeModal(); render(); loadTop(); };
+  A.topRefresh = () => loadTop();
 
   // колокольчик: принять заказ у первого клиента в очереди
   A.bell = () => {
@@ -626,7 +653,7 @@
     const inp = $('#name-input');
     S.name = cleanName(inp ? inp.value : '') || defaultName();
     S.named = true;
-    closeModal(); save(true); render();
+    closeModal(); save(true); render(); syncSoon();
     if (!S.intro) setTimeout(openIntro, 300);
   };
 
@@ -639,6 +666,227 @@
     if (S.music) startMusic(); else bgm.pause();
     save(); renderTop();
   };
+
+  /* ==========================================================
+     МИНИ-ИГРА «ЗМЕЙКА»
+     Яблоко — очки. После каждого яблока с шансом 40% на поле появляется монетка.
+     Итог партии: монеты с поля + очки × 0.4 → на счёт игрока.
+     ========================================================== */
+  let snake = null;
+  let snakeSize = 300;
+
+  function freeCell(g) {
+    const taken = new Set(g.body.map((c) => c.x + ',' + c.y));
+    if (g.apple) taken.add(g.apple.x + ',' + g.apple.y);
+    if (g.coin) taken.add(g.coin.x + ',' + g.coin.y);
+    const free = [];
+    for (let y = 0; y < SNAKE.rows; y++) for (let x = 0; x < SNAKE.cols; x++) if (!taken.has(x + ',' + y)) free.push({ x, y });
+    return free.length ? pick(free) : null;
+  }
+  function snakeNew() {
+    const cx = Math.floor(SNAKE.cols / 2), cy = Math.floor(SNAKE.rows / 2);
+    const g = {
+      body: [{ x: cx, y: cy }, { x: cx - 1, y: cy }, { x: cx - 2, y: cy }], dir: { x: 1, y: 0 }, queue: [],
+      apple: null, coin: null, score: 0, apples: 0, coins: 0, ms: SNAKE.startMs,
+      running: false, paused: false, timer: null, result: null,
+    };
+    g.apple = freeCell(g);
+    return g;
+  }
+  function snakeTurn(dx, dy) {
+    const g = snake; if (!g || !g.running || g.paused) return;
+    const ref = g.queue.length ? g.queue[g.queue.length - 1] : g.dir;
+    if ((dx === -ref.x && dy === -ref.y) || (dx === ref.x && dy === ref.y)) return; // назад и «туда же» нельзя
+    if (g.queue.length < 2) g.queue.push({ x: dx, y: dy });
+  }
+  const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+  A.snakeDir = (el) => { const d = DIRS[el.dataset.d]; if (d) snakeTurn(d[0], d[1]); };
+
+  function snakeStep() {
+    const g = snake;
+    if (!g || !g.running || g.paused) return;
+    if (g.queue.length) g.dir = g.queue.shift();
+    const head = g.body[0], nx = head.x + g.dir.x, ny = head.y + g.dir.y;
+    const eats = !!(g.apple && nx === g.apple.x && ny === g.apple.y);
+    const solid = eats ? g.body : g.body.slice(0, -1); // хвост освобождает клетку, если не растём
+    if (nx < 0 || ny < 0 || nx >= SNAKE.cols || ny >= SNAKE.rows || solid.some((c) => c.x === nx && c.y === ny)) return snakeFinish(true);
+    g.body.unshift({ x: nx, y: ny });
+    if (eats) {
+      g.score += SNAKE.applePoints; g.apples++;
+      g.ms = Math.max(SNAKE.minMs, g.ms - SNAKE.speedUp);
+      g.apple = freeCell(g);
+      if (!g.coin && Math.random() < SNAKE.coinChance) {
+        const c = freeCell(g);
+        if (c) g.coin = { x: c.x, y: c.y, until: now() + SNAKE.coinLife };
+      }
+      eatSound(); haptic();
+    } else g.body.pop();
+    if (g.coin) {
+      if (g.coin.x === nx && g.coin.y === ny) { g.coins++; g.coin = null; coinSound(); haptic('ok'); }
+      else if (now() > g.coin.until) g.coin = null;
+    }
+    if (!g.apple) return snakeFinish(true); // поле заполнено — победа
+    snakeHud(); snakeDraw();
+  }
+  function snakeLoop() {
+    const g = snake;
+    if (!g || !g.running || g.paused) return;
+    snakeStep();
+    if (snake === g && g.running && !g.paused) g.timer = setTimeout(snakeLoop, g.ms);
+  }
+  A.snakeStart = () => {
+    if (ui.screen !== 'snake') return;
+    clearTimeout(snake && snake.timer);
+    snake = snakeNew(); snake.running = true;
+    snakeOverlay('none'); snakeHud(); snakeDraw();
+    snake.timer = setTimeout(snakeLoop, snake.ms);
+    haptic();
+  };
+  function snakePause(on) {
+    const g = snake; if (!g || !g.running) return;
+    g.paused = on == null ? !g.paused : on;
+    clearTimeout(g.timer);
+    if (g.paused) snakeOverlay('pause');
+    else { snakeOverlay('none'); g.timer = setTimeout(snakeLoop, g.ms); }
+  }
+  A.snakePause = () => snakePause();
+
+  function snakeFinish(died) {
+    const g = snake;
+    if (!g || !g.running) return;
+    g.running = false; clearTimeout(g.timer);
+    const bonus = Math.round(g.score * SNAKE.scoreRate), reward = bonus + g.coins;
+    const record = g.score > S.snake.best;
+    addCoins(reward);
+    S.snake.games++; S.snake.earned += reward;
+    if (record) S.snake.best = g.score;
+    g.result = { score: g.score, apples: g.apples, coins: g.coins, bonus, reward, record };
+    save(true); renderTop(); syncSoon();
+    if (reward) coinSound();
+    if (ui.screen === 'snake') { snakeHud(); snakeDraw(); snakeOverlay('over'); }
+    else if (reward) toast(`🐍 Змейка: +${reward} 🪙`);
+  }
+
+  function snakeHud() {
+    const g = snake; if (!g) return;
+    const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
+    set('#sn-score', g.score); set('#sn-coins', g.coins);
+  }
+  function snakeOverlay(kind) {
+    const ov = $('#snake-ov'); if (!ov) return;
+    if (kind === 'none') { ov.classList.add('hide'); ov.innerHTML = ''; return; }
+    ov.classList.remove('hide');
+    if (kind === 'start') ov.innerHTML = `<h3>Змейка</h3>
+      <div class="snake-rules">🍎 Яблоко: +${SNAKE.applePoints} очков<br>
+      🪙 После яблока с шансом ${Math.round(SNAKE.coinChance * 100)}% появляется монетка — успей её съесть<br>
+      🏁 В конце: очки × ${SNAKE.scoreRate} тоже превращаются в монеты<br>
+      Управление: свайп по полю или кнопки</div>
+      <button class="btn gold wide" data-act="snakeStart">Начать</button>`;
+    else if (kind === 'pause') ov.innerHTML = `<h3>Пауза</h3><button class="btn gold wide" data-act="snakePause">Продолжить</button>`;
+    else if (kind === 'over') {
+      const r = snake.result;
+      ov.innerHTML = `<h3>Игра окончена</h3>
+        <div class="snake-rules">🍎 Яблок: ${r.apples} · очков: <b>${r.score}</b><br>
+        🪙 Монеток съедено: ${r.coins}<br>
+        📈 За счёт: ${r.score} × ${SNAKE.scoreRate} = ${r.bonus}<br>
+        <b class="snake-total">Итого: +${r.reward} 🪙</b>${r.record ? '<br>🏆 Новый рекорд!' : ''}</div>
+        <button class="btn gold wide" data-act="snakeStart">Ещё раз</button>
+        <button class="btn wide" data-act="nav" data-id="games">Выйти</button>`;
+    }
+  }
+
+  function snakeDraw() {
+    const cv = $('#snake-cv'), g = snake;
+    if (!cv || !g) return;
+    let c = null;
+    try { c = cv.getContext('2d'); } catch (e) {}
+    if (!c) return;
+    const n = SNAKE.cols, cell = snakeSize / n, dpr = window.devicePixelRatio || 1;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (let y = 0; y < SNAKE.rows; y++) for (let x = 0; x < n; x++) {
+      c.fillStyle = (x + y) % 2 ? '#150f1b' : '#1a1322';
+      c.fillRect(x * cell, y * cell, cell, cell);
+    }
+    g.body.forEach((b, i) => {
+      const t = i / Math.max(1, g.body.length - 1);
+      c.fillStyle = i === 0 ? '#a6e8a2' : `rgb(${Math.round(100 - 40 * t)},${Math.round(190 - 70 * t)},${Math.round(110 - 30 * t)})`;
+      c.fillRect(b.x * cell + 1, b.y * cell + 1, cell - 2, cell - 2);
+      c.fillStyle = 'rgba(0,0,0,.25)'; c.fillRect(b.x * cell + 1, (b.y + 1) * cell - 4, cell - 2, 3);
+    });
+    // два глаза чуть впереди центра головы, по бокам от направления движения
+    const h = g.body[0], fx = g.dir.x, fy = g.dir.y, es = cell * .16;
+    const ox = h.x * cell + cell / 2 + fx * cell * .15, oy = h.y * cell + cell / 2 + fy * cell * .15;
+    c.fillStyle = '#10080f';
+    [1, -1].forEach((sg) => c.fillRect(ox - fy * sg * cell * .2 - es / 2, oy + fx * sg * cell * .2 - es / 2, es, es));
+    c.font = `${Math.floor(cell * .82)}px serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    if (g.apple) c.fillText('🍎', (g.apple.x + .5) * cell, (g.apple.y + .55) * cell);
+    if (g.coin && !(g.coin.until - now() < 2500 && Math.floor(now() / 180) % 2)) c.fillText('🪙', (g.coin.x + .5) * cell, (g.coin.y + .55) * cell);
+  }
+
+  function snakeMount() {
+    const cv = $('#snake-cv'), board = $('#snake-board');
+    if (!cv || !board) return;
+    const avail = (elScreen.clientWidth || 360) - 28;
+    snakeSize = Math.max(SNAKE.cols * 10, Math.floor(Math.min(avail, 380) / SNAKE.cols) * SNAKE.cols);
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = cv.height = Math.round(snakeSize * dpr);
+    cv.style.width = cv.style.height = snakeSize + 'px';
+    if (!snake || (!snake.running && !snake.result)) snake = snakeNew();
+    // свайпы по полю
+    let sx = 0, sy = 0;
+    board.addEventListener('touchstart', (e) => { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; }, { passive: true });
+    board.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      const t = e.touches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 16) return;
+      if (Math.abs(dx) > Math.abs(dy)) snakeTurn(dx > 0 ? 1 : -1, 0); else snakeTurn(0, dy > 0 ? 1 : -1);
+      sx = t.clientX; sy = t.clientY;
+    }, { passive: false });
+    snakeHud(); snakeDraw();
+    snakeOverlay(snake.running ? (snake.paused ? 'pause' : 'none') : snake.result ? 'over' : 'start');
+  }
+
+  /* ==========================================================
+     ТОП ИГРОКОВ
+     Игра хранит прогресс у самого игрока (Telegram CloudStorage), общей базы там нет.
+     Для топа игрок отправляет свой уровень на сервер (Cloudflare Worker + база D1, см. README),
+     а сервер сам проверяет подпись Telegram, чтобы нельзя было писать данные за другого человека.
+     ========================================================== */
+  const hasInit = () => !!(TG && TG.initData);
+  async function apiCall(path, body) {
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 9000);
+    try {
+      const r = await fetch(API_URL.replace(/\/+$/, '') + path, body
+        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal }
+        : { signal: ctl.signal });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || 'HTTP ' + r.status);
+      return j;
+    } finally { clearTimeout(to); }
+  }
+  const profileSig = () => [S.name, S.level, S.xp, S.served, S.snake.best].join('|');
+  let lastSig = '', syncTimer = null;
+  function syncSoon() { if (API_URL && hasInit()) { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(), 4000); } }
+  async function syncNow(force) {
+    if (!API_URL || !hasInit() || !S || (!force && profileSig() === lastSig)) return null;
+    const sig = profileSig();
+    try {
+      const j = await apiCall('/api/sync', { initData: TG.initData, name: S.name, level: S.level, xp: S.xp, served: S.served, snake: S.snake.best });
+      lastSig = sig; return j;
+    } catch (e) { return null; }
+  }
+  async function loadTop() {
+    if (!API_URL) return;
+    ui.top.status = 'loading'; if (ui.screen === 'top') render();
+    try {
+      const j = hasInit()
+        ? await apiCall('/api/sync', { initData: TG.initData, name: S.name, level: S.level, xp: S.xp, served: S.served, snake: S.snake.best })
+        : await apiCall('/api/top');
+      if (hasInit()) lastSig = profileSig();
+      ui.top = { status: 'ok', rows: j.top || [], rank: j.rank || null, total: j.total || 0 };
+    } catch (e) { ui.top = { status: 'error', rows: [], rank: null, total: 0 }; }
+    if (ui.screen === 'top') render();
+  }
 
   /* ==========================================================
      РЕНДЕР
@@ -666,9 +914,9 @@
       <button class="btn icon-btn" data-act="music" title="Музыка" ${musicBroken ? 'style="display:none"' : ''}>${S.music ? '🔊' : '🔇'}</button>`;
   }
   function renderNav() {
-    const items = [['hut', '🏚️', 'Хижина'], ['garden', '🌿', 'Сад'], ['lab', '⚗️', 'Котёл'], ['shop', '🪙', 'Лавка']];
+    const items = [['hut', '🏚️', 'Хижина'], ['garden', '🌿', 'Сад'], ['lab', '⚗️', 'Котёл'], ['shop', '🪙', 'Лавка'], ['games', '🐍', 'Игры']];
     elNav.innerHTML = items.map(([id, ic, nm]) =>
-      `<button class="btn nav-btn ${ui.screen === id ? 'active' : ''}" data-act="nav" data-id="${id}"><b>${ic}</b>${nm}</button>`).join('');
+      `<button class="btn nav-btn ${ui.screen === id || (id === 'games' && (ui.screen === 'snake' || ui.screen === 'top')) ? 'active' : ''}" data-act="nav" data-id="${id}"><b>${ic}</b>${nm}</button>`).join('');
   }
 
   function hutHtml() {
@@ -833,15 +1081,62 @@
     </div>`;
   }
 
+  function gamesHtml() {
+    return `<div class="games screen-pad">
+      <h2 class="screen-title">Игры</h2>
+      <div class="parch item"><div class="ico">🐍</div><div class="meta"><b>Змейка</b>
+        <small>Рекорд: ${S.snake.best} · сыграно: ${S.snake.games} · заработано: ${num(S.snake.earned)} 🪙</small>
+        <small>Яблоки — очки, монетки на поле, очки × ${SNAKE.scoreRate} в награду</small></div>
+        <button class="btn small gold" data-act="goSnake">Играть</button></div>
+      <div class="parch item"><div class="ico">🏆</div><div class="meta"><b>Топ игроков</b>
+        <small>Лучшие алхимики по уровню</small></div>
+        <button class="btn small" data-act="goTop">Смотреть</button></div>
+    </div>`;
+  }
+  function snakeHtml() {
+    const dp = (d, ch) => `<button class="btn dp ${d}" data-act="snakeDir" data-d="${d}">${ch}</button>`;
+    return `<div class="snake-screen screen-pad">
+      <h2 class="screen-title">Змейка</h2>
+      <div class="snake-hud"><span>Очки <b id="sn-score">0</b></span><span>🪙 на поле <b id="sn-coins">0</b></span><span>Рекорд <b>${S.snake.best}</b></span>
+        <button class="btn small" data-act="snakePause" title="Пауза">⏸</button></div>
+      <div class="snake-board" id="snake-board"><canvas id="snake-cv"></canvas><div class="snake-ov" id="snake-ov"></div></div>
+      <div class="dpad">${dp('up', '▲')}${dp('left', '◀')}${dp('down', '▼')}${dp('right', '▶')}</div>
+      <button class="btn wide" data-act="nav" data-id="games">← Назад</button>
+    </div>`;
+  }
+  function topHtml() {
+    const t = ui.top;
+    let body;
+    if (!API_URL) body = `<div class="parch">🔌 Таблица лидеров ещё не подключена. Чтобы включить её, укажите адрес воркера в <b>API_URL</b> (начало <b>js/game.js</b>) и подключите базу D1 — шаги в README.</div>`;
+    else if (t.status === 'loading' || t.status === 'idle') body = '<div class="parch" style="text-align:center">Читаю свитки…</div>';
+    else if (t.status === 'error') body = '<div class="parch">Не удалось загрузить топ. Проверь соединение и попробуй ещё раз.</div><button class="btn wide" data-act="topRefresh">Повторить</button>';
+    else {
+      const medal = (i) => ['🥇', '🥈', '🥉'][i] || `${i + 1}.`;
+      const rows = t.rows.map((r, i) => `<div class="parch toprow ${r.me ? 'me' : ''}">
+        <span class="tr-pos">${medal(i)}</span><span class="tr-name">${esc(r.name)}${r.me ? ' (ты)' : ''}</span>
+        <span class="tr-lvl">Ур. ${r.level}</span>${r.snake ? `<span class="tr-snk">🐍 ${r.snake}</span>` : ''}</div>`).join('');
+      const me = hasInit()
+        ? (t.rank ? `<div class="parch" style="text-align:center">Твоё место: <b>${t.rank}</b> из ${t.total}</div>` : '')
+        : '<div class="parch muted" style="text-align:center">Открой игру через Telegram, чтобы попасть в таблицу.</div>';
+      body = me + (rows || '<div class="parch" style="text-align:center">Пока здесь никого нет. Стань первым!</div>') +
+        '<button class="btn wide" data-act="topRefresh">⟳ Обновить</button>';
+    }
+    return `<div class="toppage screen-pad"><h2 class="screen-title">Топ игроков</h2>${body}
+      <button class="btn wide" data-act="nav" data-id="games">← Назад</button></div>`;
+  }
+
   function render() {
     if (!S) return;
     renderTop(); renderNav();
-    const html = { hut: hutHtml, garden: gardenHtml, lab: labHtml, shop: shopHtml }[ui.screen]();
+    // пока идёт партия, поле змейки не пересоздаём (его не должны сбрасывать таймеры и гости)
+    if (ui.screen === 'snake' && snake && snake.running) return;
+    const html = { hut: hutHtml, garden: gardenHtml, lab: labHtml, shop: shopHtml, games: gamesHtml, snake: snakeHtml, top: topHtml }[ui.screen]();
     const keep = elScreen.scrollTop;
     elScreen.innerHTML = html;
     elScreen.scrollTop = keep;
     elScreen.classList.toggle('with-bell', ui.screen !== 'hut' && S.queue.length > 0); // место под колокольчик
     if (ui.screen === 'hut') { layoutStage(); applySky(); }
+    if (ui.screen === 'snake') snakeMount();
     tick(true);
   }
 
@@ -947,6 +1242,11 @@
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target && e.target.id === 'name-input') A.saveName();
+    if (ui.screen === 'snake' && snake && snake.running) {
+      const k = { ArrowUp: 'up', w: 'up', W: 'up', ArrowDown: 'down', s: 'down', S: 'down', ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right' }[e.key];
+      if (k) { e.preventDefault(); snakeTurn(DIRS[k][0], DIRS[k][1]); }
+      else if (e.key === ' ') { e.preventDefault(); snakePause(); }
+    }
   });
   window.addEventListener('resize', layoutStage);
   try { if (TG && TG.onEvent) TG.onEvent('viewportChanged', layoutStage); } catch (e) {}
@@ -974,6 +1274,7 @@
     } catch (e) { return false; }
   }
   function ringBell() { if (audio()) { try { tone([660, 1822, 3564], 0, 1.2, 0.2); tone([660, 1822, 3564], 0.32, 1.2, 0.2); } catch (e) {} } }
+  function eatSound() { if (audio()) { try { tone([520], 0, 0.1, 0.09, 'square'); } catch (e) {} } }
   function coinSound() { if (audio()) { try { tone([1318], 0, 0.25, 0.15, 'square'); tone([1760], 0.09, 0.4, 0.15, 'square'); } catch (e) {} } }
 
   /* ==========================================================
@@ -994,7 +1295,7 @@
     const p = bgm.play(); if (p && p.catch) p.catch(() => {});
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { bgm.pause(); save(true); }
+    if (document.hidden) { bgm.pause(); snakePause(true); save(true); }
     else if (S && S.music) startMusic();
   });
   window.addEventListener('pagehide', () => save(true));
@@ -1066,11 +1367,13 @@
     setInterval(() => tick(false), 500);
     setInterval(() => save(false), 8000);
     setInterval(() => save(true), 30000);
+    setInterval(() => syncNow(), 60000);
+    syncSoon();
   }
 
   // хуки для отладки/тестов
   window.__ELIX__ = {
-    get S() { return S; }, get WIN() { return WIN; }, ui, A, IMG, render, tick, applySky, giveOrder,
+    get S() { return S; }, get WIN() { return WIN; }, get snake() { return snake; }, snakeStep, snakeFinish, SNAKE, loadTop, syncNow, ui, A, IMG, render, tick, applySky, giveOrder,
     POTIONS, PLANTS, matchRecipe, skyAt, gameHour, boot, KEY,
   };
 
